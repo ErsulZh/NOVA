@@ -18,7 +18,8 @@ SUMMARY = (('sum_mode', 'Режим'), ('sum_task', 'Задача'), ('room', '�
 # Map layers: key, label, shown by default.
 LAYERS = (('plan', 'План', True), ('furniture', 'Мебель', True), ('doors', 'Двери', True), ('robot', 'Робот', True),
           ('sensors', 'Лучи датчиков', True), ('human', 'Человек', True), ('vacuum', 'Пылесос', True), ('goal', 'Цель и маршрут', True),
-          ('trace', 'След (Webots)', True), ('odom', 'Одометрия', False), ('estimate', 'Энкодеры+IMU', False), ('blocked', 'Метки препятствий', True))
+          ('trace', 'След (Webots)', True), ('odom', 'Одометрия', False), ('estimate', 'Энкодеры+IMU', False),
+          ('map_est', '+ сверка с картой', False), ('blocked', 'Метки препятствий', True))
 VIEWS = (('Весь дом', (0., 0., 1.)), ('Спальня', (-2.25, 2., 2.)), ('Ванная', (1.75, 2., 2.4)), ('Туалет', (4., 2., 2.4)),
          ('Гостиная', (-2.25, -2., 2.)), ('Кухня', (2.75, -2., 2.)))
 JOURNAL_FILTER = (('Все', None), ('Задачи', 'task'), ('Решения', 'decision'), ('Ошибки', 'error'))
@@ -136,7 +137,9 @@ class Dashboard:
         self.title(drive, 'СЦЕНАРИИ')
         sc = tk.Frame(drive, bg=CARD); sc.pack(fill='x', padx=14)
         scenarios = [('Дом · обход комнат', 'room'), ('Коробка впереди', 'box'), ('Низкая коробка', 'low_box'), ('Коробка сзади', 'rear_box'), ('Узкий проход', 'corridor'), ('Движущийся человек', 'person'),
-                     ('Низкий заряд', 'battery'), ('Отказ датчика', 'fault'), ('Газ · имитация', 'gas'), ('Дверь спальни перекрыта', 'blocked_door')]
+                     ('Низкий заряд', 'battery'), ('Отказ датчика', 'fault'), ('Газ · имитация', 'gas'), ('Дверь спальни перекрыта', 'blocked_door'),
+                     ('Коробка, обход есть', 'partial_block'), ('Коробка на карте', 'known_block'), ('Появится коробка', 'appearing_box'),
+                     ('Стул на пути', 'chair_in_path')]
         for i, (label, cmd) in enumerate(scenarios):
             self.button(sc, label, lambda c=cmd: self.send('scenario:' + c), OFF_BG, INK, 9).grid(row=i // 2, column=i % 2, sticky='ew', padx=3, pady=3, ipady=1)
         sc.grid_columnconfigure(0, weight=1); sc.grid_columnconfigure(1, weight=1)
@@ -475,6 +478,7 @@ class Dashboard:
         if on('trace'): line(t.get('path', []), fill='#70ad86', width=2)
         if on('odom') if hasattr(self, 'layers') else self.show_odom.get(): line(t.get('odom_path') or [], fill='#aa6ac1', width=2, dash=(3, 3))
         if on('estimate'): line(t.get('est_path') or [], fill='#3aa0c8', width=2, dash=(5, 2))
+        if on('map_est'): line(t.get('map_path') or [], fill='#9a5ac8', width=2, dash=(2, 2))
         route = t.get('route') or []
         p0 = t.get('pose')
         if on('goal') and route and p0:
@@ -485,6 +489,8 @@ class Dashboard:
                 last = i == len(self.picked) - 1
                 c.create_oval(X(px) - 5, Y(py) - 5, X(px) + 5, Y(py) + 5, outline='#e0a33a' if last else '#b88a3a', width=2, dash=None if last else (2, 2))
         if on('blocked'):
+            for kx, ky, kr in t.get('known') or []:         # permanent obstacles known to the map (from the scenario)
+                c.create_oval(X(kx - kr), Y(ky + kr), X(kx + kr), Y(ky - kr), fill='#c9b8a6', outline='#8a6d55', width=1)
             for bx, by, br in t.get('blocked') or []:      # spots where NOVA got stuck (temporary obstacles)
                 c.create_oval(X(bx - br), Y(by + br), X(bx + br), Y(by - br), outline='#c2604f', width=2)
                 c.create_line(X(bx) - 4, Y(by) - 4, X(bx) + 4, Y(by) + 4, fill='#c2604f', width=2)

@@ -69,6 +69,21 @@ COLLIDERS = [rect(cx, cy, sx, sy) for cx, cy, sx, sy, _ in WALLS] + [rect(*f) fo
 DOOR_LEAVES = [(hx - .02, hx + .02, 0.0, w) for hx, w, _ in DOORS]
 
 
+def ray_hit(x, y, heading, maxd=2.0, rects=None):
+    """Distance along a ray to the first wall / furniture rectangle of the known map (maxd if nothing)."""
+    dx, dy = math.cos(heading), math.sin(heading); best = maxd
+    for x0, x1, y0, y1 in (COLLIDERS if rects is None else rects):
+        lo, hi = 0.0, best
+        for p, d, a, b in ((x, dx, x0, x1), (y, dy, y0, y1)):
+            if abs(d) < 1e-12:
+                if p < a or p > b: lo, hi = 1.0, 0.0
+            else:
+                t0, t1 = (a - p) / d, (b - p) / d
+                lo, hi = max(lo, min(t0, t1)), min(hi, max(t0, t1))
+        if lo <= hi and lo < best: best = lo
+    return best
+
+
 # Robot footprint in its own frame (x forward, metres), from the bounding objects in build_house_world.py:
 # body box x -0.17..0.06, wheels out to y = +/-0.13. The rotation centre (wheel axle) is at x = 0, so the
 # rear corners sweep a circle of FOOTPRINT_RADIUS when NOVA turns in place.

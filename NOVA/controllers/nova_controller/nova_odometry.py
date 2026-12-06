@@ -44,6 +44,11 @@ class PoseEstimate:
         self.x += travel * math.cos(mid); self.y += travel * math.sin(mid); self.yaw = new_yaw
         self.distance += abs(travel)
 
+    def set_pose(self, x, y, yaw):
+        """Accept a correction (e.g. from map matching) without losing the encoder / IMU references."""
+        if self.imu_offset is not None: self.imu_offset = wrap(self.imu_offset + wrap(yaw - self.yaw))
+        self.x, self.y, self.yaw = x, y, wrap(yaw)
+
     def error(self, x, y, yaw):
         """Position error (m) and heading error (rad) against a reference pose."""
         return math.hypot(self.x - x, self.y - y), abs(wrap(self.yaw - yaw))

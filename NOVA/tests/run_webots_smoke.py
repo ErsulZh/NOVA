@@ -70,6 +70,16 @@ cases = [
      ['Точка занята или недоступна', 'state=MANUAL']),
     ('cancel task', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_ACTIONS': '[[0.5,"manual"],[1,"goto:kitchen"],[3,"cancel"]]', 'NOVA_TEST_TIME': '4', 'NOVA_TEST_PROBES': '[2.5,3.8]'},
      ['Задача отменена: поездка: кухня', 'state=MANUAL', 'wheels=(0.000,0.000)']),
+    # Stage 3 / 6: waiting, going around when a way exists, permanent vs temporary obstacles, person in the passage.
+    ('bypass unknown box', {'NOVA_TEST_SCENARIO': 'partial_block', 'NOVA_TEST_GOTO': 'kitchen', 'NOVA_TEST_TIME': '70'},
+     ['Жду: впереди препятствие', 'Приехала: кухня']),
+    ('known obstacle route', {'NOVA_TEST_SCENARIO': 'known_block', 'NOVA_TEST_GOTO': 'kitchen', 'NOVA_TEST_TIME': '45'},
+     ['Маршрут в обход известного препятствия', 'Приехала: кухня']),
+    ('temporary obstacle', {'NOVA_TEST_SCENARIO': 'appearing_box', 'NOVA_TEST_GOTO': 'kitchen', 'NOVA_TEST_TIME': '70'},
+     ['появилось временное препятствие', 'Приехала: кухня', 'временное препятствие убрано']),
+    ('chair in path', {'NOVA_TEST_SCENARIO': 'chair_in_path', 'NOVA_TEST_GOTO': 'kitchen', 'NOVA_TEST_TIME': '70'}, ['Приехала: кухня']),
+    ('person in passage', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HUMAN_POS': '-0.4,-0.95', 'NOVA_TEST_GOTO': 'kitchen', 'NOVA_TEST_TIME': '70'},
+     ['Жду: впереди человек', 'Человек стоит в проходе', 'Приехала: кухня']),
     ('simulated gas scenario', {'NOVA_TEST_SCENARIO': 'gas', 'NOVA_TEST_TIME': '40', 'NOVA_TEST_HIDE_CAMERA': '0'}, ['Фото места утечки сохранено', 'Учебный сигнал газа ниже порога']),
 ]
 
@@ -180,6 +190,12 @@ with tempfile.TemporaryDirectory(prefix='nova_tests_') as temp:
             match = re.search(r'raw=([0-9.]+) low=\(([0-9.]+),([0-9.]+)\)', output)
             if not match or min(float(match.group(2)), float(match.group(3))) > .8:
                 missing.append('low sensors did not detect the low box')
+        if label == 'known obstacle route' and ('Жду:' in output or 'Запомнила препятствие' in output):
+            missing.append('the known obstacle should be avoided by planning, not by bumping into it')
+        if label in ('bypass unknown box', 'temporary obstacle', 'chair in path', 'person in passage') and 'Не могу доехать' in output:
+            missing.append('gave up although a way around exists')
+        if label == 'person in passage' and result and (result['human_min_distance'] is None or result['human_min_distance'] < .32):
+            missing.append('came too close to the person: %s' % (result and result['human_min_distance']))
         if label == 'stuck recovery' and result and math.hypot(result['position'][0] + 1.5, result['position'][1] + 1.3) < 1:
             missing.append('robot did not leave after synthetic blockage was released')
         if label == 'resident sofa' and result and not (result['human_phase'] == 'activity' and result['human_activity'] == 'sofa' and result['human_sit'] > .95):

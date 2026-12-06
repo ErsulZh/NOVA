@@ -77,4 +77,14 @@ times = [r['time'] for r in results if r['result'] == 'arrived']
 print('\n%d trips: %d arrived, %d with contacts, %d stuck events, mean time %.1f s; results in %s' % (
     len(results), sum(r['result'] == 'arrived' for r in results), sum(r['contacts'] > 0 for r in results),
     sum(r['stuck'] for r in results), sum(times) / max(1, len(times)), out))
+# Pose estimates without the simulator (Stage 4): error against the Webots reference at arrival and the worst during the trip.
+if results and 'est_final' in results[0]:
+    print('drove on: %s pose' % results[0].get('nav_pose', 'reference'))
+    for k, label in (('enc', 'encoders'), ('imu', 'encoders+IMU'), ('map', '+map matching')):
+        fin = sorted(r['est_final'][k] for r in results); mx = max(r['est_max'][k] for r in results)
+        print('  %-15s final error: median %.3f m, 90%% %.3f m, max %.3f m; worst during a trip %.3f m' % (
+            label, fin[len(fin) // 2], fin[int(len(fin) * .9)], fin[-1], mx))
+    rooms = {}
+    for r in results: rooms.setdefault(r['target'], []).append(r['est_final']['map'])
+    print('  +map matching, mean final error by target: ' + ', '.join('%s %.3f' % (t, sum(v) / len(v)) for t, v in sorted(rooms.items())))
 raise SystemExit(1 if bad else 0)
