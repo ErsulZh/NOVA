@@ -35,8 +35,76 @@ cases = [
     ('simulation 4x', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"simrate:4"]]', 'NOVA_TEST_TIME': '10'}, ['Время симуляции: 4×']),
     ('blocked doorway', {'NOVA_TEST_SCENARIO': 'blocked_door', 'NOVA_TEST_GOTO': 'bedroom', 'NOVA_TEST_TIME': '80'}, ['Запомнила препятствие', 'Не могу доехать: спальня', 'state=NOPATH', 'wheels=(0.000,0.000)']),
     ('clear trace', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_ACTIONS': '[[9.5,"clear_path"]]', 'NOVA_TEST_TIME': '10'}, ['Траектория на карте очищена']),
+    ('manual forward', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HOLD': 'forward', 'NOVA_TEST_PROBES': '[0.3,2]', 'NOVA_TEST_TIME': '2.2'}, []),
+    ('manual back', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HOLD': 'back', 'NOVA_TEST_PROBES': '[0.3,2]', 'NOVA_TEST_TIME': '2.2'}, []),
+    ('manual left', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HOLD': 'left', 'NOVA_TEST_PROBES': '[0.3,2]', 'NOVA_TEST_TIME': '2.2'}, []),
+    ('manual right', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HOLD': 'right', 'NOVA_TEST_PROBES': '[0.3,2]', 'NOVA_TEST_TIME': '2.2'}, []),
+    ('mode switching', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_TIME': '16.5',
+                        'NOVA_TEST_ACTIONS': '[[1,"manual"],[2.5,"goto:kitchen"],[4.5,"drive:left"],[5.5,"auto"],[7.5,"go_dock"],[9.5,"estop"],'
+                                             '[10.5,"auto"],[12,"drive:forward"],[12.5,"release"],[14.5,"auto"]]',
+                        'NOVA_TEST_PROBES': '[2,4,5,7,9,10,11.5,12.1,14,16]'},
+     ['Сначала снимите аварийную остановку', 'Ручное движение запрещено: аварийная остановка']),
+    ('full reset after gas', {'NOVA_TEST_SCENARIO': 'gas', 'NOVA_TEST_TIME': '7.5', 'NOVA_TEST_HIDE_CAMERA': '0',
+                              'NOVA_TEST_ACTIONS': '[[0.5,"human:on"],[0.5,"smart:vacuum"],[0.5,"speed:1.4"],[0.6,"view:house"],[6,"reset"]]',
+                              'NOVA_TEST_PROBES': '[5.5,7]'}, ['Полный сброс']),
+    ('scenario switch keeps person', {'NOVA_TEST_SCENARIO': 'box', 'NOVA_TEST_TIME': '4.5',
+                                      'NOVA_TEST_ACTIONS': '[[0.5,"human:on"],[3,"scenario:corridor"]]', 'NOVA_TEST_PROBES': '[2.5,4]'}, []),
+    ('reset keeps emergency', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_TIME': '3.5',
+                               'NOVA_TEST_ACTIONS': '[[1,"estop"],[2,"reset"]]', 'NOVA_TEST_PROBES': '[3]'},
+     ['Аварийная остановка остаётся', 'state=EMERGENCY', 'wheels=(0.000,0.000)']),
     ('simulated gas scenario', {'NOVA_TEST_SCENARIO': 'gas', 'NOVA_TEST_TIME': '40', 'NOVA_TEST_HIDE_CAMERA': '0'}, ['Фото места утечки сохранено', 'Учебный сигнал газа ниже порога']),
 ]
+
+def near(a, b, tol): return math.dist(a, b) <= tol
+def stopped(p): return max(map(abs, p['wheels'])) < .05
+START = (-1.5, -1.3)
+
+
+def check_probes(label, p):
+    """Expectations at NOVA_TEST_PROBES times; returns the list of failed expectations."""
+    bad = []
+    def want(ok, text):
+        if not ok: bad.append(text)
+    if label.startswith('manual ') and len(p) == 2:
+        a, b = p
+        dx = b['pos'][0] - a['pos'][0]; dyaw = b['yaw'] - a['yaw']; move = math.dist(a['pos'], b['pos'])
+        if label == 'manual forward': want(dx > .3 and abs(dyaw) < 5, 'forward: dx=%.2f dyaw=%.1f' % (dx, dyaw))
+        if label == 'manual back': want(dx < -.15 and abs(dyaw) < 5, 'back: dx=%.2f dyaw=%.1f' % (dx, dyaw))
+        if label == 'manual left': want(dyaw > 30 and move < .05, 'left: dyaw=%.1f move=%.3f' % (dyaw, move))
+        if label == 'manual right': want(dyaw < -30 and move < .05, 'right: dyaw=%.1f move=%.3f' % (dyaw, move))
+        want(all(q['state'] == 'MANUAL' and q['mode'] == 'manual' for q in p), 'manual state')
+    elif label == 'mode switching' and len(p) == 10:
+        want(p[0]['state'] == 'MANUAL' and stopped(p[0]) and p[0]['nav'] is None, 'manual stops the tour')
+        want(p[1]['state'] == 'GOTO' and p[1]['nav'] == 'kitchen', 'goto starts')
+        want(p[2]['mode'] == 'manual' and p[2]['nav'] is None and stopped(p[2]), 'arrow key cancels goto and stops')
+        want(p[3]['state'] == 'TOUR', 'auto resumes tour')
+        want(p[4]['state'] == 'DOCKING' and p[4]['docking'], 'go_dock')
+        want(p[5]['state'] == 'EMERGENCY' and stopped(p[5]) and not p[5]['docking'], 'estop stops and cancels docking')
+        want(p[6]['state'] == 'EMERGENCY' and stopped(p[6]), 'auto refused during estop')
+        want(p[7]['state'] == 'EMERGENCY' and stopped(p[7]), 'arrow refused during estop')
+        want(p[8]['state'] == 'MANUAL' and stopped(p[8]) and not p[8]['docking'] and p[8]['nav'] is None, 'release does not resume motion')
+        want(p[9]['state'] == 'TOUR', 'auto after release')
+    elif label == 'full reset after gas' and len(p) == 2:
+        a, b = p
+        want(a['home']['windows'] and not a['home']['ac'] and a['human'] and a['home']['vacuum'] and a['speed_scale'] == 1.4 and a['view'] == 'house',
+             'before reset: gas response and user changes visible')
+        want(near(b['pos'], START, .03) and b['gas'] == 25 and b['gas_phase'] is None and b['nav'] is None and b['state'] == 'MANUAL', 'robot and gas reset')
+        h = b['home']
+        want(h['ac'] and h['curtains'] and not h['windows'] and not h['doors'] and not h['vacuum'] and not h['stove'], 'home defaults: %s' % h)
+        want(b['vacuum_xy'] is not None and near(b['vacuum_xy'], (1.05, -3.72), .02), 'vacuum on its base')
+        want(not b['human'] and b['speed_scale'] == 1.0 and b['view'] == 'robot' and b['marks'] == 0 and b['path_len'] < 20, 'person, speed, camera, marks, trace')
+    elif label == 'scenario switch keeps person' and len(p) == 2:
+        a, b = p
+        want(a['objects']['OBSTACLE'][2] > 0 and a['human'], 'box placed, person added')
+        want(b['objects']['OBSTACLE'][2] < -1 and b['objects']['PASSAGE_LEFT'][2] > 0 and b['objects']['PASSAGE_RIGHT'][2] > 0, 'old objects parked, new placed')
+        want(b['human'] and near(b['pos'], START, .03) and b['state'] == 'MANUAL', 'person kept, robot at start, manual')
+    elif label == 'reset keeps emergency' and len(p) == 1:
+        want(p[0]['emergency'] and p[0]['state'] == 'EMERGENCY' and stopped(p[0]) and near(p[0]['pos'], START, .03), 'estop latched after reset')
+    elif label in ('manual forward', 'manual back', 'manual left', 'manual right', 'mode switching', 'full reset after gas',
+                   'scenario switch keeps person', 'reset keeps emergency'):
+        bad.append('expected probes missing: %d' % len(p))
+    return bad
+
 
 only = [s.strip() for s in os.environ.get('NOVA_SMOKE_ONLY', '').split(',') if s.strip()]
 if only:  # e.g. NOVA_SMOKE_ONLY="clear trace,return to dock"
@@ -77,6 +145,8 @@ with tempfile.TemporaryDirectory(prefix='nova_tests_') as temp:
             missing.append('resident collision clearance')
         if label == 'simulation 4x' and result and not (result['clock_requested'] == 4 and 0 < result['clock_actual'] < 4.5):
             missing.append('4x clock request or measured speed invalid')
+        probes = [json.loads(line[len('NOVA_PROBE '):]) for line in output.splitlines() if line.startswith('NOVA_PROBE ')]
+        missing += check_probes(label, probes)
         if label == 'clear trace' and result and (result['map_path_len'] > 40 or result['odom_path_len'] > 40 or math.dist(result['position'][:2], result['start'][:2]) < .3):
             missing.append('trace not cleared, or the robot was reset instead')
         if result and math.dist(result['map_path_last'][:2], result['position'][:2]) > .025:

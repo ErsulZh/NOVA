@@ -194,7 +194,7 @@ def setup_scenario(name):
     # Scenario changes must not silently release an active emergency stop.
     scenario = name; mode = 'manual'; fault = False; battery = 100.; gas = 25.; turn_remaining = 0.
     manual = (0., 0.); manual_until = 0.; docking = False; charging = False; tour_idx = 0; gas_phase = None
-    cancel_nav(); house.set_stove(False); led.set(1 if lights else 0)
+    cancel_nav(); house.reset_defaults(); led.set(1 if lights else 0)   # undo what the previous scenario did to the home
     blocked_marks.clear(); no_path_reason = ''
     left.setVelocity(0); right.setVelocity(0)
     motion_guard.reset()
@@ -304,6 +304,22 @@ def handle(action):
         x, y, _ = pose(); world_path = [(x, y)]; path = [path[-1]]; log('Траектория на карте очищена'); return
     if action.startswith('scenario:'):
         setup_scenario(action.split(':', 1)[1]); return
+    if action == 'reset':
+        # Full reset: robot, objects, home devices, person, speed and camera. An emergency stop stays latched.
+        setup_scenario('room'); resident.remove(); speed_scale = 1.0; view = 'robot'
+        if dashboard and dashboard.alive: dashboard.set_speed(1.0)
+        x, y, yaw = L.START[0], L.START[1], L.START_YAW; house.set_view('robot', (x, y), yaw)
+        log('Полный сброс: робот на старте, дом в исходном состоянии, человек убран, скорость 100 %'
+            + ('. Аварийная остановка остаётся — снимите её вручную' if emergency else '')); return
+    if action.startswith('drive:'):
+        # Same as holding an arrow key for a moment; refused in the same situations.
+        direction = action[6:]
+        if direction in manual_speeds() and not emergency and not fault and not charging and battery >= 15 and gas < 100:
+            mode = 'manual'; docking = False; cancel_nav(); manual = manual_speeds()[direction]; manual_until = robot.getTime() + .22
+        elif direction in manual_speeds():
+            log('Ручное движение запрещено: ' + ('аварийная остановка' if emergency else 'отказ датчика' if fault else 'идёт зарядка' if charging
+                                                 else 'низкий заряд' if battery < 15 else 'сигнал газа'))
+        return
     if action.startswith('human:'):
         command = action.split(':', 1)[1]
         if command == 'on': message = resident.add()
@@ -628,6 +644,7 @@ if snap_poses and house.view:
     house.view.getField('position').setSFVec3f(list(SNAP_EYE))
     house.view.getField('orientation').setSFRotation(L.look_at(SNAP_EYE, (0.0, 0.001, 0.0)))
     house.view.getField('fieldOfView').setSFFloat(SNAP_FOV)
+probes = sorted(json.loads(os.environ.get('NOVA_TEST_PROBES', '[]'))) if test else []
 trips = json.loads(os.environ.get('NOVA_TEST_TRIPS', '[]')) if test and os.environ.get('NOVA_TEST_TRIP_LOG') else []
 trip_index = 0; TRIP_TIMEOUT = float(os.environ.get('NOVA_TEST_TRIP_TIMEOUT', '90'))
 if trips:
@@ -864,6 +881,16 @@ while robot.step(step) != -1:
     if test and os.environ.get('NOVA_TEST_HUMAN_VIEW') and resident.enabled and house.view and now > float(os.environ.get('NOVA_TEST_TIME', '7')) - 1:
         if not house.human_view: house.set_view('human', (x, y), yaw, resident_xy, resident.yaw)
         house.human_view_step(resident_xy, resident.yaw)
+    while probes and now >= probes[0]:
+        # Test-only snapshot of the controller state at a given time (checked by run_webots_smoke.py).
+        probes.pop(0)
+        print('NOVA_PROBE ' + json.dumps({
+            't': round(now, 2), 'state': state, 'mode': mode, 'nav': nav_target if nav_route is not None else None, 'docking': docking,
+            'wheels': [round(vl, 3), round(vr, 3)], 'pos': [round(x, 3), round(y, 3)], 'yaw': round(math.degrees(yaw), 1),
+            'emergency': emergency, 'battery': round(battery, 1), 'gas': round(gas), 'gas_phase': gas_phase,
+            'home': dict(house.state(), stove=house.stove), 'vacuum_xy': [round(house.vac['x'], 2), round(house.vac['y'], 2)] if house.vac else None,
+            'human': resident.enabled, 'speed_scale': speed_scale, 'view': view, 'marks': len(blocked_marks), 'path_len': len(world_path),
+            'objects': {k: [round(v, 2) for v in n.getPosition()] for k, n in nodes.items() if n}}, ensure_ascii=False), flush=True)
     if trips and trip_index < len(trips):
         # Test-only route trial: start pose -> named target (or 'dock'); record arrival, time, collisions, clearance.
         sx, sy, syaw, target = trips[trip_index][:4]

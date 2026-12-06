@@ -120,7 +120,7 @@ class Dashboard:
         bottom = tk.Frame(drive, bg=CARD); bottom.pack(fill='x', padx=14, pady=(8, 0))
         self.button(bottom, '⚡ На станцию', lambda: self.send('go_dock'), '#eaf1ec', INK).pack(side='left', fill='x', expand=True, padx=(0, 3))
         self.button(bottom, '💡 Фонари', lambda: self.send('lights'), '#eaf1ec', INK).pack(side='left', fill='x', expand=True, padx=3)
-        self.button(bottom, '↺ Сбросить', lambda: self.send('scenario:room'), '#eaf1ec', INK).pack(side='left', fill='x', expand=True, padx=(3, 0))
+        self.button(bottom, '↺ Сбросить всё', lambda: self.send('reset'), '#eaf1ec', INK).pack(side='left', fill='x', expand=True, padx=(3, 0))
         self.record_text = tk.StringVar(value='● Начать запись телеметрии CSV')
         tk.Button(drive, textvariable=self.record_text, command=lambda: self.send('record'), bg='#eaf1ec', fg=GREEN, relief='flat', font=('Segoe UI', 9, 'bold'), pady=7, cursor='hand2').pack(fill='x', padx=14, pady=(6, 0))
         tk.Label(drive, text='Клавиши в окне Webots: стрелки, A — авто, M — ручной, D — станция,\nV — камеры по кругу, F — лицо робота, L — что видишь, пробел — стоп.', bg=CARD, fg=MUTED, font=('Segoe UI', 8), justify='left').pack(anchor='w', padx=17, pady=8)

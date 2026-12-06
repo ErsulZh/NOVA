@@ -154,6 +154,17 @@ class SmartHome:
                 self.vac['idx'] = 0
         return 'Умный дом: робот-пылесос запущен' if on else 'Умный дом: пылесос возвращается на базу'
 
+    def reset_defaults(self):
+        """Initial state of the virtual home: AC on, doors automatic, curtains open, windows closed,
+        stove off, vacuum parked on its base. Doors and windows then move to it smoothly."""
+        self._set_ac(True, quiet=True); self._set_doors(False); self._set_curtains(True); self._set_windows(False)
+        self.set_stove(False); self.set_gas_cloud(0.0); self.vacuum = False
+        if self.vac:
+            _set_color(self.vac['led'], (0.31, 0.76, 0.97), (0.04, 0.16, 0.22))
+            self.vac.update({'x': L.VAC_DOCK[0], 'y': L.VAC_DOCK[1], 'heading': math.pi / 2, 'idx': 0})
+            self.vac['t'].setSFVec3f([self.vac['x'], self.vac['y'], 0]); self.vac['r'].setSFRotation([0, 0, 1, self.vac['heading']])
+        return 'Умный дом: исходное состояние'
+
     def toggle(self, name):
         """Dashboard buttons."""
         return {'ac': lambda: self._set_ac(not self.ac), 'doors': lambda: self._set_doors(not self.doors_all_open),
