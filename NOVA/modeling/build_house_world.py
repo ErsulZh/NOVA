@@ -5,6 +5,7 @@ Layout constants (walls, doors, windows, docks) come from controllers/nova_contr
 so the controller and the world always agree. Furniture is described here in world coordinates.
 """
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -302,6 +303,32 @@ DEF PERSON Solid {
 }''' % (app(0xa1734f, 0.8), app(0x99704f, 0.8), app(0xb3ab96, 0.9), app(0xb3ab96, 0.9), app(0x476d91, 1.0), app(0xbf9170, 1.0),
         app(0x383f4c, 1.0), app(0x383f4c, 1.0)))
 
+# Sensor test objects (stage 3): a narrow pole and a chair whose legs are the only part at sensor height.
+out.append('''DEF TEST_POLE Solid {
+  translation 5 0 -3 name "test narrow pole"
+  children [ Pose { translation 0 0 0.375 children [ Shape { appearance %s geometry DEF POLE_CYL Cylinder { radius 0.02 height 0.75 } } ] } ]
+  boundingObject Pose { translation 0 0 0.375 children [ USE POLE_CYL ] }
+}
+DEF TEST_CHAIR Solid {
+  translation 6 0 -3 name "test chair"
+  children [
+    Pose { translation 0.18 0.18 0.215 children [ Shape { appearance %s geometry DEF CHAIR_LEG Box { size 0.03 0.03 0.43 } } ] }
+    Pose { translation 0.18 -0.18 0.215 children [ Shape { appearance %s geometry USE CHAIR_LEG } ] }
+    Pose { translation -0.18 0.18 0.215 children [ Shape { appearance %s geometry USE CHAIR_LEG } ] }
+    Pose { translation -0.18 -0.18 0.215 children [ Shape { appearance %s geometry USE CHAIR_LEG } ] }
+    Pose { translation 0 0 0.45 children [ Shape { appearance %s geometry DEF CHAIR_SEAT Box { size 0.42 0.42 0.04 } } ] }
+    Pose { translation -0.195 0 0.69 children [ Shape { appearance %s geometry DEF CHAIR_BACK Box { size 0.03 0.42 0.44 } } ] }
+  ]
+  boundingObject Group { children [
+    Pose { translation 0.18 0.18 0.215 children [ USE CHAIR_LEG ] }
+    Pose { translation 0.18 -0.18 0.215 children [ USE CHAIR_LEG ] }
+    Pose { translation -0.18 0.18 0.215 children [ USE CHAIR_LEG ] }
+    Pose { translation -0.18 -0.18 0.215 children [ USE CHAIR_LEG ] }
+    Pose { translation 0 0 0.45 children [ USE CHAIR_SEAT ] }
+    Pose { translation -0.195 0 0.69 children [ USE CHAIR_BACK ] }
+  ] }
+}''' % ((app(0x6d6f73, 0.6),) + (app(0x8a5a3c, 0.7),) * 6))
+
 # A separate resident with individually animated limbs. The supervisor moves
 # this stylised kinematic actor; the original moving-obstacle scenario remains.
 out.append('''DEF RESIDENT Solid {
@@ -361,6 +388,22 @@ def assembly_shapes(prefix, groups):
     return '\n'.join('    Shape { castShadows FALSE appearance PBRAppearance { %s } geometry Mesh { url [ "../protos/meshes/assembly/%s_%s.obj" ] } }' %
                      (ASSEMBLY_APPEARANCE[g], prefix, g) for g in groups)
 
+# NOVA's six distance sensors: name, x, y, z, yaw. Mounting is checked by tests/run_sensor_coverage.py.
+SENSOR_MOUNTS = [('front distance', .069, 0, .11, 0), ('front low left', .069, .035, .055, .14), ('front low right', .069, -.035, .055, -.14),
+                 ('left distance', .064, .06, .11, .45), ('right distance', .064, -.06, .11, -.45), ('rear distance', -.178, 0, .11, math.pi)]
+
+
+def distance_sensors():
+    """Sensor model: NOVA_SENSOR_MODEL="type:rays:aperture". Default "sonar:9:0.6": a ~34 degree cone that
+    reports the nearest object, like an ultrasonic / wide ToF sensor (tests/run_sensor_coverage.py).
+    "generic:1:0" gives the old single thin ray; "generic" with several rays averages them - do not use."""
+    kind, rays, aperture = (os.environ.get('NOVA_SENSOR_MODEL') or 'sonar:9:0.6').split(':')
+    cone = '' if int(rays) == 1 else ' numberOfRays %d aperture %s' % (int(rays), aperture)
+    return '\n'.join('    DistanceSensor { translation %s %s %s%s name "%s" type "%s"%s lookupTable [ 0 0 0, 2 2 0 ] }' % (
+        x, y, z, '' if not yaw else ' rotation 0 0 1 %s' % ('3.141593' if yaw == math.pi else yaw), name, kind, cone)
+        for name, x, y, z, yaw in SENSOR_MOUNTS)
+
+
 body_shapes = assembly_shapes('body', ('shell', 'panel', 'seam', 'dark', 'lens', 'lenscoat', 'lamp', 'steel'))
 wheel_left = assembly_shapes('wheel_l', ('rubber', 'tread', 'panel', 'shell'))
 wheel_right = assembly_shapes('wheel_r', ('rubber', 'tread', 'panel', 'shell'))
@@ -400,12 +443,7 @@ out.append('''DEF NOVA Robot {
         physics Physics { density -1 mass 0.15 }
       }
     }
-    DistanceSensor { translation 0.069 0 0.11 name "front distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
-    DistanceSensor { translation 0.069 0.035 0.055 rotation 0 0 1 0.14 name "front low left" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
-    DistanceSensor { translation 0.069 -0.035 0.055 rotation 0 0 1 -0.14 name "front low right" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
-    DistanceSensor { translation 0.064 0.06 0.11 rotation 0 0 1 0.45 name "left distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
-    DistanceSensor { translation 0.064 -0.06 0.11 rotation 0 0 1 -0.45 name "right distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
-    DistanceSensor { translation -0.178 0 0.11 rotation 0 0 1 3.141593 name "rear distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
+%s
     Camera { translation 0.052 0 0.293 name "front camera" width 320 height 240 fieldOfView 1.05 }
     Display {
       translation 0.065 0 0.243
@@ -427,8 +465,8 @@ out.append('''DEF NOVA Robot {
     Pose { translation -0.145 0 0.018 children [ Sphere { radius 0.016 } ] }
   ] }
   physics Physics { density -1 mass 2.2 centerOfMass [ -0.035 0 0.08 ] }
-}''' % (v3(L.START), L.START_YAW, body_shapes, wheel_left, wheel_right))
+}''' % (v3(L.START), L.START_YAW, body_shapes, wheel_left, wheel_right, distance_sensors()))
 
-target = ROOT / 'worlds' / 'NOVA_home.wbt'
+target = Path(os.environ['NOVA_WORLD_OUT']) if os.environ.get('NOVA_WORLD_OUT') else ROOT / 'worlds' / 'NOVA_home.wbt'
 target.write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')
 print('written', target)

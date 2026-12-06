@@ -50,7 +50,7 @@ try:
 except Exception:
     face = Face(None)
 keyboard = robot.getKeyboard(); keyboard.enable(step)
-self_node = robot.getSelf(); nodes = {name: robot.getFromDef(name) for name in ('OBSTACLE', 'LOW_OBSTACLE', 'PASSAGE_LEFT', 'PASSAGE_RIGHT', 'PERSON')}
+self_node = robot.getSelf(); nodes = {name: robot.getFromDef(name) for name in ('OBSTACLE', 'LOW_OBSTACLE', 'PASSAGE_LEFT', 'PASSAGE_RIGHT', 'PERSON', 'TEST_POLE', 'TEST_CHAIR')}
 house = SmartHome(robot)
 resident = Resident(robot)
 sim_clock = SimulationClock()
@@ -93,7 +93,9 @@ odom_x = odom_y = odom_heading = 0.; path = [L.START]; world_path = [L.START]; a
 stuck_ref = (L.START[0], L.START[1], 0.); last_room = None
 wheel_radius = .05; track = .23; last_trace = -1; test_scenario = os.environ.get('NOVA_TEST_SCENARIO', ''); record_file = None; record_writer = None; next_record = 0.
 CHARGE_RATE = .5  # percent / simulation second; deliberately accelerated for demonstrations
-PARK = {'OBSTACLE': (0., 0., -3.), 'LOW_OBSTACLE': (4., 0., -3.), 'PASSAGE_LEFT': (1., 0., -3.), 'PASSAGE_RIGHT': (2., 0., -3.), 'PERSON': (3., 0., -3.)}
+PARK = {'OBSTACLE': (0., 0., -3.), 'LOW_OBSTACLE': (4., 0., -3.), 'PASSAGE_LEFT': (1., 0., -3.), 'PASSAGE_RIGHT': (2., 0., -3.), 'PERSON': (3., 0., -3.),
+        'TEST_POLE': (5., 0., -3.), 'TEST_CHAIR': (6., 0., -3.)}
+OBJECT_Z = {'OBSTACLE': .18, 'LOW_OBSTACLE': .035, 'TEST_POLE': 0., 'TEST_CHAIR': 0., 'PASSAGE_LEFT': .22, 'PASSAGE_RIGHT': .22}
 motion_guard = MotionLimiter()
 try:
     test_actions = sorted(json.loads(os.environ.get('NOVA_TEST_ACTIONS', '[]'))) if test else []
@@ -645,6 +647,10 @@ if snap_poses and house.view:
     house.view.getField('orientation').setSFRotation(L.look_at(SNAP_EYE, (0.0, 0.001, 0.0)))
     house.view.getField('fieldOfView').setSFFloat(SNAP_FOV)
 probes = sorted(json.loads(os.environ.get('NOVA_TEST_PROBES', '[]'))) if test else []
+sweep = None
+if test and os.environ.get('NOVA_TEST_SWEEP') and os.environ.get('NOVA_TEST_SWEEP_LOG'):
+    spec = json.loads(os.environ['NOVA_TEST_SWEEP'])
+    sweep = {'robot': spec['robot'], 'wait': 0, 'queue': [[name, px, py] for name, pts in spec['objects'].items() for px, py in pts]}
 trips = json.loads(os.environ.get('NOVA_TEST_TRIPS', '[]')) if test and os.environ.get('NOVA_TEST_TRIP_LOG') else []
 trip_index = 0; TRIP_TIMEOUT = float(os.environ.get('NOVA_TEST_TRIP_TIMEOUT', '90'))
 if trips:
@@ -881,6 +887,22 @@ while robot.step(step) != -1:
     if test and os.environ.get('NOVA_TEST_HUMAN_VIEW') and resident.enabled and house.view and now > float(os.environ.get('NOVA_TEST_TIME', '7')) - 1:
         if not house.human_view: house.set_view('human', (x, y), yaw, resident_xy, resident.yaw)
         house.human_view_step(resident_xy, resident.yaw)
+    if sweep is not None and sweep['queue']:
+        # Test-only sensor coverage: NOVA stands still, a test object is moved over a grid around it.
+        name, px, py = sweep['queue'][0]
+        rx, ry, ryaw = sweep['robot']
+        if sweep['wait'] == 0:
+            self_node.getField('translation').setSFVec3f([rx, ry, .002]); self_node.getField('rotation').setSFRotation([0, 0, 1, ryaw]); self_node.resetPhysics()
+            c, s = math.cos(ryaw), math.sin(ryaw)
+            place(name, (rx + c * px - s * py, ry + s * px + c * py, OBJECT_Z[name]))
+        sweep['wait'] += 1
+        if sweep['wait'] > 2:                         # sensors have been updated twice with the object in place
+            values = [front.getValue(), left_sensor.getValue(), right_sensor.getValue(), rear_sensor.getValue()] + [d.getValue() for d in low_sensors]
+            with open(os.environ['NOVA_TEST_SWEEP_LOG'], 'a', encoding='utf-8') as fh:
+                fh.write(json.dumps([name, px, py] + [round(v, 4) for v in values]) + '\n')
+            sweep['queue'].pop(0); sweep['wait'] = 0
+            if not sweep['queue'] or sweep['queue'][0][0] != name: place(name, PARK[name])
+            if not sweep['queue']: os.environ['NOVA_TEST_TIME'] = '0'
     while probes and now >= probes[0]:
         # Test-only snapshot of the controller state at a given time (checked by run_webots_smoke.py).
         probes.pop(0)

@@ -134,9 +134,11 @@ with tempfile.TemporaryDirectory(prefix='nova_tests_') as temp:
             if result['rear'] < .115 or max(map(abs, result['wheels'])) > .03:
                 missing.append('rear obstacle clearance / near-zero wheel targets')
         if label == 'low obstacle':
+            # The 7 cm box: the low sensors must see it at the start. With cone sensors (sonar:9:0.6) the upper
+            # front cone may see it too, which is fine; the single-ray model only sees it with the low pair.
             match = re.search(r'raw=([0-9.]+) low=\(([0-9.]+),([0-9.]+)\)', output)
-            if not match or float(match.group(1)) < 1.9 or min(float(match.group(2)), float(match.group(3))) > .8:
-                missing.append('low sensors did not detect the box missed by the upper sensor')
+            if not match or min(float(match.group(2)), float(match.group(3))) > .8:
+                missing.append('low sensors did not detect the low box')
         if label == 'stuck recovery' and result and math.hypot(result['position'][0] + 1.5, result['position'][1] + 1.3) < 1:
             missing.append('robot did not leave after synthetic blockage was released')
         if label == 'resident sofa' and result and not (result['human_phase'] == 'activity' and result['human_activity'] == 'sofa' and result['human_sit'] > .95):
