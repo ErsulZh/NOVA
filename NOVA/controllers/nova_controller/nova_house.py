@@ -197,6 +197,10 @@ class SmartHome:
                 return self._set_windows(open_, parts[1])
         return None
 
+    def door_states(self):
+        """For the map: hinge x, leaf width, current leaf angle (0 closed .. pi/2 open), open flag, room."""
+        return [(hx, w, round(d['angle'], 3), bool(d['open']), d['key']) for (hx, w, _), d in zip(L.DOORS, self.doors)]
+
     def state(self):
         return {'ac': self.ac, 'doors': self.doors_all_open, 'curtains': self.curtains, 'windows': self.windows, 'vacuum': self.vacuum}
 

@@ -52,9 +52,28 @@ cases = [
     ('reset keeps emergency', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_TIME': '3.5',
                                'NOVA_TEST_ACTIONS': '[[1,"estop"],[2,"reset"]]', 'NOVA_TEST_PROBES': '[3]'},
      ['Аварийная остановка остаётся', 'state=EMERGENCY', 'wheels=(0.000,0.000)']),
+    # Stage 2: pause, simulation speed, journal; Stage 3: stale data; Stage 4: map point, intermediate points, cancel.
+    ('pause freezes world', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_TIME': '11',
+                             'NOVA_TEST_ACTIONS': '[[0.2,"human:daily"],[0.3,"smart:vacuum"],[4,"pause"],[8,"resume"]]', 'NOVA_TEST_PROBES': '[4.5,7.5,10.5]'},
+     ['Пауза: весь виртуальный мир остановлен', 'Продолжаю: обход дома']),
+    ('simulation 1x', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"human:daily"],[0.2,"simrate:1"]]', 'NOVA_TEST_PROBES': '[6]', 'NOVA_TEST_TIME': '6.2'}, []),
+    ('simulation 2x', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"human:daily"],[0.2,"simrate:2"]]', 'NOVA_TEST_PROBES': '[6]', 'NOVA_TEST_TIME': '6.2'}, []),
+    ('simulation 8x', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"human:daily"],[0.2,"simrate:8"]]', 'NOVA_TEST_PROBES': '[6,30]', 'NOVA_TEST_TIME': '30.2'}, []),
+    ('simulation max', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"human:daily"],[0.2,"simrate:max"]]', 'NOVA_TEST_PROBES': '[6,60]', 'NOVA_TEST_TIME': '60.2'}, []),
+    ('stale sensor', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_FREEZE_SENSOR': 'rear', 'NOVA_TEST_TIME': '8', 'NOVA_TEST_PROBES': '[7.5]'},
+     ['не обновляются', 'state=FAULT', 'wheels=(0.000,0.000)']),
+    ('goto map point', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_ACTIONS': '[[0.5,"manual"],[1,"goto_xy:-2.6,1.9"]]', 'NOVA_TEST_TIME': '40', 'NOVA_TEST_PROBES': '[3]'},
+     ['Еду: точка -2.6, 1.9 м', 'Приехала: точка']),
+    ('goto via points', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_ACTIONS': '[[0.5,"manual"],[1,"goto_xy:0.0,-1.05;-0.3,-2.5"]]', 'NOVA_TEST_TIME': '30', 'NOVA_TEST_PROBES': '[3]'},
+     ['через 1 промежут.', 'Приехала: точка']),
+    ('goto point in furniture', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_ACTIONS': '[[0.5,"manual"],[1,"goto_xy:-3.35,-2.43"]]', 'NOVA_TEST_TIME': '2'},
+     ['Точка занята или недоступна', 'state=MANUAL']),
+    ('cancel task', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_ACTIONS': '[[0.5,"manual"],[1,"goto:kitchen"],[3,"cancel"]]', 'NOVA_TEST_TIME': '4', 'NOVA_TEST_PROBES': '[2.5,3.8]'},
+     ['Задача отменена: поездка: кухня', 'state=MANUAL', 'wheels=(0.000,0.000)']),
     ('simulated gas scenario', {'NOVA_TEST_SCENARIO': 'gas', 'NOVA_TEST_TIME': '40', 'NOVA_TEST_HIDE_CAMERA': '0'}, ['Фото места утечки сохранено', 'Учебный сигнал газа ниже порога']),
 ]
 
+HUMAN_AT_6 = []   # (case, person position, world time) at 6 s for each simulation speed: must not depend on the speed
 def near(a, b, tol): return math.dist(a, b) <= tol
 def stopped(p): return max(map(abs, p['wheels'])) < .05
 START = (-1.5, -1.3)
@@ -100,8 +119,30 @@ def check_probes(label, p):
         want(b['human'] and near(b['pos'], START, .03) and b['state'] == 'MANUAL', 'person kept, robot at start, manual')
     elif label == 'reset keeps emergency' and len(p) == 1:
         want(p[0]['emergency'] and p[0]['state'] == 'EMERGENCY' and stopped(p[0]) and near(p[0]['pos'], START, .03), 'estop latched after reset')
+    elif label == 'pause freezes world' and len(p) == 3:
+        a, b, c = p
+        want(a['state'] == 'PAUSED' and b['state'] == 'PAUSED' and stopped(a) and stopped(b), 'paused and stopped')
+        want(near(a['pos'], b['pos'], .005) and near(a['human_xy'], b['human_xy'], .001) and near(a['vacuum_xy'], b['vacuum_xy'], .001)
+             and a['world_t'] == b['world_t'] and a['battery'] == b['battery'], 'robot, person, vacuum, battery and world time frozen: %s / %s' % (a, b))
+        want(c['state'] == 'TOUR' and not c['paused'] and math.dist(c['pos'], b['pos']) > .1 and not near(c['human_xy'], b['human_xy'], .05),
+             'after resume the tour and the person continue')
+    elif label.startswith('simulation ') and label != 'simulation 4x' and len(p) >= 1:
+        rate = {'simulation 1x': 1, 'simulation 2x': 2, 'simulation 8x': 8, 'simulation max': None}[label]
+        want(p[0]['sim_rate'] == rate, 'requested rate %s, got %s' % (rate, p[0]['sim_rate']))
+        actual = p[-1]['sim_actual']      # measured once per wall-clock second: probe late enough
+        ok = actual > 8 if rate is None else .8 * rate <= actual <= 1.15 * rate
+        want(ok, 'measured %.2f× for requested %s (machine may be too slow for high rates)' % (actual, rate))
+        HUMAN_AT_6.append((label, p[0]['human_xy'], p[0]['world_t']))
+        print('%s: requested %s, measured %.2f×' % (label, 'max' if rate is None else '%g×' % rate, actual), flush=True)
+    elif label == 'stale sensor' and len(p) == 1:
+        want(p[0]['fault'] and p[0]['stop_reason'].startswith('устаревшие'), 'stale data reason: %s' % p[0]['stop_reason'])
+    elif label in ('goto map point', 'goto via points') and len(p) == 1:
+        want(p[0]['state'] == 'GOTO' and p[0]['nav'] == 'point', 'goto point started')
+    elif label == 'cancel task' and len(p) == 2:
+        want(p[0]['state'] == 'GOTO' and p[1]['state'] == 'MANUAL' and p[1]['nav'] is None and stopped(p[1]), 'cancel stops the trip')
     elif label in ('manual forward', 'manual back', 'manual left', 'manual right', 'mode switching', 'full reset after gas',
-                   'scenario switch keeps person', 'reset keeps emergency'):
+                   'scenario switch keeps person', 'reset keeps emergency', 'pause freezes world', 'simulation 1x', 'simulation 2x',
+                   'simulation 8x', 'simulation max', 'stale sensor', 'goto map point', 'goto via points', 'cancel task'):
         bad.append('expected probes missing: %d' % len(p))
     return bad
 
@@ -164,6 +205,11 @@ with tempfile.TemporaryDirectory(prefix='nova_tests_') as temp:
         failures.append(label)
         print('FAIL', label, 'timed out', flush=True)
 
+if len(HUMAN_AT_6) > 1:
+    # The whole virtual world runs on simulation time: at 6 s the person is at the same place at any speed.
+    spread = max(math.dist(a[1], b[1]) for a in HUMAN_AT_6 for b in HUMAN_AT_6)
+    print('person at 6 s for %s: spread %.3f m' % (', '.join(c for c, _, _ in HUMAN_AT_6), spread), flush=True)
+    if spread > .03: failures.append('world speed consistency')
 if failures:
     print('Failed:', ', '.join(failures), file=sys.stderr)
     raise SystemExit(1)

@@ -44,6 +44,11 @@ POSES = [
     (3.6, -1.6, -math.pi / 2, 'кухня, курс -90°'),
     (3.45, -3.4, 0.0, 'у холодильника'),
     (-1.5, -3.6, math.pi / 2, 'на зарядной станции'),
+    # The person walking, sitting, and the vacuum in different rooms (robot parked at the start).
+    (-1.5, -1.3, 0.0, 'человек идёт в спальню, пылесос в гостиной', {'human': 'bed', 'human_at': [0.0, -1.0], 'vac': [-1.0, -2.3]}),
+    (-1.5, -1.3, 0.0, 'человек идёт на кухню, пылесос в кухне', {'human': 'cook', 'human_at': [1.4, -1.3], 'vac': [1.6, -2.6]}),
+    (-1.5, -1.3, 0.0, 'человек сидит на диване, пылесос у арки', {'human': 'sofa', 'sit': 1, 'vac': [0.4, -1.6]}),
+    (-1.5, -1.3, 0.0, 'человек в ванной, пылесос на базе', {'human': 'bath', 'human_at': [1.75, 1.2], 'vac': [1.05, -3.72]}),
 ]
 
 home = os.environ.get('WEBOTS_HOME', '')
@@ -91,7 +96,8 @@ def panel_map(data, w=400, h=270, zoom=3):
     panel = Dashboard.__new__(Dashboard)
     panel.canvas = PilCanvas(w, h, zoom); panel.map = (L.WALLS, L.FURNITURE, L.DOCK_STATION)
     panel.show_odom = type('V', (), {'get': lambda self: False})()
-    t = {'pose': tuple(data['pose']), 'human': data['human'], 'vacuum': data['vacuum'], 'path': [tuple(p) for p in data['path']]}
+    t = {'pose': tuple(data['pose']), 'human': data['human'], 'vacuum': data['vacuum'], 'path': [tuple(p) for p in data['path']],
+         'doors': data.get('doors') or [], 'vac_dock': L.VAC_DOCK}
     panel._draw_map(t)
     s = min((w - 12) / 10.2, (h - 12) / 8.2) * zoom
     to_px = lambda x, y: (w * zoom / 2 + x * s, h * zoom / 2 - y * s)
@@ -152,7 +158,7 @@ if __name__ == '__main__':
             sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
         run = subprocess.run([exe, '--batch', '--mode=fast', '--stdout', '--stderr', '--port=%d' % port, world],
                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
-        made = []
+        made = []; checks = []
         for i in range(len(POSES)):
             frame, data = Path(temp) / ('%02d_webots.jpg' % i), Path(temp) / ('%02d_map.json' % i)
             if not frame.is_file() or not data.is_file():
@@ -160,5 +166,12 @@ if __name__ == '__main__':
             info = json.loads(data.read_text(encoding='utf-8'))
             error = math.dist(info['pose'][:2], info['requested'][:2])
             if error > .03: print('WARNING pose %d drifted %.3f m after teleport' % (i, error))
+            # The map markers must sit on the scene objects: person and vacuum, map value vs Webots node.
+            for what, mark, node in (('человек', info.get('human'), info.get('human_node')), ('пылесос', info.get('vacuum'), info.get('vacuum_node'))):
+                if mark and node:
+                    gap = math.dist(mark, node[:2]); checks.append(gap)
+                    print('%02d %-8s карта (%.2f, %.2f)  сцена (%.2f, %.2f)  расхождение %.3f м%s' % (
+                        i, what, *mark, *node[:2], gap, '  фаза=%s сидит=%.2f' % (info['human_phase'], info['human_sit']) if what == 'человек' else ''))
             made.append(sheet(i, frame, info))
-    print('Saved %d sheets to %s' % (len(made), out))
+    print('Saved %d sheets to %s; worst marker gap %.3f m over %d checks' % (len(made), out, max(checks or [0]), len(checks)))
+    if checks and max(checks) > .05: raise SystemExit('map marker does not sit on the scene object')

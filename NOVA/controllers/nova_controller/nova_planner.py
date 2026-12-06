@@ -6,9 +6,10 @@ import nova_layout as L
 
 
 class GridPlanner:
-    def __init__(self, radius=.19, step=.10):
+    def __init__(self, radius=.19, step=.10, rects=()):
         self.radius = radius
         self.step = step
+        self.rects = list(L.COLLIDERS) + list(rects)     # e.g. L.DOOR_LEAVES for NOVA
         self.xmin, self.xmax, self.ymin, self.ymax = -4.95, 4.95, -3.95, 3.95
 
     def world(self, cell):
@@ -21,7 +22,7 @@ class GridPlanner:
         x, y = point
         if not (self.xmin + self.radius <= x <= self.xmax - self.radius and self.ymin + self.radius <= y <= self.ymax - self.radius):
             return False
-        for x0, x1, y0, y1 in L.COLLIDERS:
+        for x0, x1, y0, y1 in self.rects:
             dx = max(x0 - x, 0.0, x - x1); dy = max(y0 - y, 0.0, y - y1)
             if dx * dx + dy * dy < self.radius * self.radius:
                 return False

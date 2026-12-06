@@ -4,13 +4,24 @@ Tabs: driving, sensors with a house map, and the smart home with the NOVA voice 
 The panel only queues commands; the controller executes them inside the simulation loop.
 """
 from collections import deque
+import math
 import os
 import tkinter as tk
 from tkinter import ttk
 from nova_resident import ACTIVITIES
+from nova_journal import ICONS
 
 BG = '#eef2ef'; CARD = '#ffffff'; INK = '#20312b'; MUTED = '#71857b'; GREEN = '#287b54'; RED = '#a34942'
 ON_BG = '#e5f2e8'; OFF_BG = '#f0f5f1'
+SUMMARY = (('sum_mode', 'Режим'), ('sum_task', 'Задача'), ('room', 'Комната'), ('sum_speed', 'Скорость'), ('battery', 'Заряд'),
+           ('sum_near', 'Ближайшее препятствие'), ('sum_sensors', 'Датчики'), ('sum_stop', 'Причина остановки'))
+# Map layers: key, label, shown by default.
+LAYERS = (('plan', 'План', True), ('furniture', 'Мебель', True), ('doors', 'Двери', True), ('robot', 'Робот', True),
+          ('sensors', 'Лучи датчиков', True), ('human', 'Человек', True), ('vacuum', 'Пылесос', True), ('goal', 'Цель и маршрут', True),
+          ('trace', 'След (Webots)', True), ('odom', 'Одометрия', False), ('estimate', 'Энкодеры+IMU', False), ('blocked', 'Метки препятствий', True))
+VIEWS = (('Весь дом', (0., 0., 1.)), ('Спальня', (-2.25, 2., 2.)), ('Ванная', (1.75, 2., 2.4)), ('Туалет', (4., 2., 2.4)),
+         ('Гостиная', (-2.25, -2., 2.)), ('Кухня', (2.75, -2., 2.)))
+JOURNAL_FILTER = (('Все', None), ('Задачи', 'task'), ('Решения', 'decision'), ('Ошибки', 'error'))
 
 
 class Dashboard:
@@ -74,6 +85,18 @@ class Dashboard:
         box = tk.Frame(drive, bg='#eaf5ed', padx=13, pady=8); box.pack(fill='x', padx=14, pady=(10, 6))
         tk.Label(box, textvariable=self.status, bg='#eaf5ed', fg=GREEN, font=('Segoe UI', 11, 'bold')).pack(anchor='w')
         tk.Label(box, textvariable=self.sub, bg='#eaf5ed', fg=MUTED, font=('Segoe UI', 9), wraplength=380, justify='left').pack(anchor='w')
+        # Main screen summary: everything needed to understand what NOVA is doing and why it stopped.
+        summary = tk.Frame(drive, bg=CARD); summary.pack(fill='x', padx=16, pady=(0, 6)); self.summary_vars = {}
+        for i, (key, label) in enumerate(SUMMARY):
+            tk.Label(summary, text=label, bg=CARD, fg=MUTED, font=('Segoe UI', 8)).grid(row=i, column=0, sticky='nw', padx=(0, 8))
+            v = tk.StringVar(value='—'); self.summary_vars[key] = v
+            tk.Label(summary, textvariable=v, bg=CARD, fg=INK, font=('Segoe UI', 8, 'bold'), wraplength=270, justify='left').grid(row=i, column=1, sticky='w')
+        summary.grid_columnconfigure(1, weight=1)
+        task = tk.Frame(drive, bg=CARD); task.pack(fill='x', padx=14, pady=(0, 4))
+        self.pause_text = tk.StringVar(value='⏸ Пауза')
+        tk.Button(task, textvariable=self.pause_text, command=lambda: self.send('pause_toggle'), bg='#eaf1ec', fg=INK, relief='flat', font=('Segoe UI', 9, 'bold'),
+                  pady=6, cursor='hand2').pack(side='left', fill='x', expand=True, padx=(0, 3))
+        self.button(task, '✕ Отменить задачу', lambda: self.send('cancel'), '#eaf1ec', INK).pack(side='left', fill='x', expand=True, padx=(3, 0))
         # Camera first: the big green button puts the Webots camera in front of NOVA to watch its face.
         self.button(drive, '🙂  Вид спереди — лицо и эмоции', lambda: self.send('view:face'), GREEN, 'white', 10).pack(fill='x', padx=14, pady=(0, 4))
         cam = tk.Frame(drive, bg=CARD); cam.pack(fill='x', padx=14, pady=(0, 4))
@@ -165,21 +188,50 @@ class Dashboard:
     def _build_telemetry(self, telemetry):
         self.title(telemetry, 'ТЕЛЕМЕТРИЯ')
         stats = tk.Frame(telemetry, bg=CARD); stats.pack(fill='x', padx=14)
-        rows = [('room', 'Комната'), ('front', 'Спереди'), ('rear', 'Сзади'), ('left', 'Слева'), ('right', 'Справа'), ('speed', 'Скорость по энкодерам'), ('battery', 'Условный заряд'),
-                ('imu', 'IMU: крен / тангаж / курс'), ('enc', 'Энкодеры лево / право'), ('odom', 'Путь по одометрии'), ('gps', 'Позиция в мире (GPS)'),
-                ('light', 'Освещённость'), ('gas', 'Газ · имитация'), ('camera', 'Камера')]
+        rows = [('room', 'Комната'), ('front', 'Спереди'), ('low', 'Нижние лево / право'), ('rear', 'Сзади'), ('left', 'Слева'), ('right', 'Справа'),
+                ('speed', 'Скорость по энкодерам'), ('battery', 'Условный заряд'),
+                ('imu', 'IMU: крен / тангаж / курс'), ('enc', 'Энкодеры лево / право'), ('odom', 'Путь по одометрии'), ('gps', 'Эталон Webots (GPS)'),
+                ('odom_err', 'Ошибка оценки положения'), ('light', 'Освещённость'), ('gas', 'Газ · имитация'), ('camera', 'Камера')]
         for k, label in rows:
             row = tk.Frame(stats, bg=CARD); row.pack(fill='x', pady=1); tk.Label(row, text=label, bg=CARD, fg=MUTED, font=('Segoe UI', 9)).pack(side='left')
-            v = tk.StringVar(value='—'); self.values[k] = v; tk.Label(row, textvariable=v, bg=CARD, fg=INK, font=('Segoe UI', 9, 'bold')).pack(side='right')
+            v = tk.StringVar(value='—'); self.values[k] = v; tk.Label(row, textvariable=v, bg=CARD, fg=INK, font=('Segoe UI', 9, 'bold'), wraplength=260, justify='right').pack(side='right')
         self.title(telemetry, 'КАРТА ДОМА · ВИД СВЕРХУ')
-        self.canvas = tk.Canvas(telemetry, width=400, height=270, bg='#f3f7f3', highlightthickness=0); self.canvas.pack(fill='x', padx=14)
-        self.show_odom = tk.BooleanVar(value=False)
-        maprow = tk.Frame(telemetry, bg=CARD); maprow.pack(fill='x', padx=14)
-        tk.Checkbutton(maprow, text='Показать оценку пути по энкодерам', variable=self.show_odom, bg=CARD, fg=INK, activebackground=CARD).pack(side='left')
+        tools = tk.Frame(telemetry, bg=CARD); tools.pack(fill='x', padx=14, pady=(0, 4))
+        self.button(tools, '−', lambda: self._zoom(1 / 1.4), '#eaf1ec', INK).pack(side='left')
+        self.button(tools, '+', lambda: self._zoom(1.4), '#eaf1ec', INK).pack(side='left', padx=(3, 6))
+        self.view_choice = ttk.Combobox(tools, state='readonly', values=[name for name, _ in VIEWS], width=10); self.view_choice.current(0); self.view_choice.pack(side='left')
+        self.view_choice.bind('<<ComboboxSelected>>', lambda e: self._set_view(VIEWS[self.view_choice.current()][1]))
+        self.cursor_text = tk.StringVar(value='x, y: —')
+        tk.Label(tools, textvariable=self.cursor_text, bg=CARD, fg=MUTED, font=('Segoe UI', 8)).pack(side='right')
+        self.canvas = tk.Canvas(telemetry, width=400, height=270, bg='#f3f7f3', highlightthickness=0, cursor='crosshair'); self.canvas.pack(fill='x', padx=14)
+        self.canvas.bind('<Motion>', self._map_motion); self.canvas.bind('<Leave>', lambda e: self.cursor_text.set('x, y: —'))
+        self.canvas.bind('<Button-1>', lambda e: self._map_click(e, False)); self.canvas.bind('<Shift-Button-1>', lambda e: self._map_click(e, True))
+        self.view = (0., 0., 1.); self.picked = []; self._last_t = None
+        go = tk.Frame(telemetry, bg=CARD); go.pack(fill='x', padx=14, pady=(4, 0))
+        self.pick_text = tk.StringVar(value='Щелчок по карте — точка, Shift+щелчок — промежуточная')
+        tk.Label(go, textvariable=self.pick_text, bg=CARD, fg=MUTED, font=('Segoe UI', 8), wraplength=230, justify='left').pack(side='left')
+        self.button(go, '▶ Ехать в точку', self._go_picked, GREEN, 'white', 8).pack(side='right')
+        self.button(go, '✕', self._clear_picked, '#eaf1ec', INK, 8).pack(side='right', padx=3)
+        layers = tk.Frame(telemetry, bg=CARD); layers.pack(fill='x', padx=14, pady=(4, 0)); self.layers = {}
+        for i, (key, label, on) in enumerate(LAYERS):
+            var = tk.BooleanVar(value=on); self.layers[key] = var
+            tk.Checkbutton(layers, text=label, variable=var, bg=CARD, fg=INK, activebackground=CARD, font=('Segoe UI', 8),
+                           command=self._redraw).grid(row=i // 3, column=i % 3, sticky='w')
+        self.show_odom = self.layers['odom']
+        maprow = tk.Frame(telemetry, bg=CARD); maprow.pack(fill='x', padx=14, pady=(2, 0))
         self.button(maprow, '✕ Очистить траекторию', lambda: self.send('clear_path'), '#eaf1ec', INK, 8).pack(side='right')
-        tk.Label(telemetry, text='R — робот, H — человек, синяя точка — пылесос.\nЗелёная линия — положение в Webots; пунктир — одометрия.\nВерх карты = +Y мира, а не обязательно верх экрана Webots.', bg=CARD, fg=MUTED, font=('Segoe UI', 8), justify='left').pack(anchor='w', padx=17, pady=5)
+        tk.Label(telemetry, text='R — робот (эталон Webots), H — человек, синяя точка — пылесос, синий квадрат — его база. '
+                 'Двери: зелёная — открыта, красная — закрыта. Лучи датчиков: красный < 0,3 м, жёлтый < 0,8 м, пунктир — ничего ближе 2 м. '
+                 'Зелёная линия — след Webots; фиолетовый пунктир — энкодеры; голубой — энкодеры+IMU. Верх карты = +Y мира.',
+                 bg=CARD, fg=MUTED, font=('Segoe UI', 8), justify='left', wraplength=400).pack(anchor='w', padx=17, pady=5)
         self.title(telemetry, 'ЖУРНАЛ')
-        self.logbox = tk.Listbox(telemetry, height=5, bg='#f5f8f5', fg=INK, relief='flat', font=('Segoe UI', 8), highlightthickness=0); self.logbox.pack(fill='both', expand=True, padx=14, pady=(0, 14))
+        jrow = tk.Frame(telemetry, bg=CARD); jrow.pack(fill='x', padx=14)
+        tk.Label(jrow, text='Показать', bg=CARD, fg=MUTED, font=('Segoe UI', 8)).pack(side='left')
+        self.journal_choice = ttk.Combobox(jrow, state='readonly', values=[n for n, _ in JOURNAL_FILTER], width=10); self.journal_choice.current(0)
+        self.journal_choice.pack(side='left', padx=6); self.journal_choice.bind('<<ComboboxSelected>>', lambda e: self._refill_journal())
+        tk.Label(jrow, text='▶ задача  ◆ решение  ⚠ ошибка', bg=CARD, fg=MUTED, font=('Segoe UI', 8)).pack(side='right')
+        self.journal = []
+        self.logbox = tk.Listbox(telemetry, height=7, bg='#f5f8f5', fg=INK, relief='flat', font=('Segoe UI', 8), highlightthickness=0); self.logbox.pack(fill='both', expand=True, padx=14, pady=(4, 14))
 
     def _build_smart(self, smart):
         self.title(smart, 'УМНЫЙ ДОМ')
@@ -310,10 +362,58 @@ class Dashboard:
             try: self.root.update()
             except tk.TclError: self.alive = False
 
-    def event(self, msg):
+    def event(self, msg, kind='info'):
         if not self.alive: return
-        self.logbox.insert(0, msg)
-        if self.logbox.size() > 30: self.logbox.delete(30, 'end')
+        self.journal.insert(0, (kind, msg)); del self.journal[300:]
+        wanted = JOURNAL_FILTER[max(0, self.journal_choice.current())][1]
+        if wanted is None or wanted == kind:
+            self.logbox.insert(0, '%s %s' % (ICONS.get(kind, '·'), msg))
+            if self.logbox.size() > 120: self.logbox.delete(120, 'end')
+
+    def _refill_journal(self):
+        wanted = JOURNAL_FILTER[max(0, self.journal_choice.current())][1]
+        self.logbox.delete(0, 'end')
+        for kind, msg in self.journal[:120]:
+            if wanted is None or wanted == kind: self.logbox.insert('end', '%s %s' % (ICONS.get(kind, '·'), msg))
+
+    # ---------------------------------------------------------------- map view
+    def _transform(self, w, h):
+        cx, cy, z = getattr(self, 'view', (0., 0., 1.))
+        s = min((w - 12) / 10.2, (h - 12) / 8.2) * z
+        return (lambda x: w / 2 + (x - cx) * s), (lambda y: h / 2 - (y - cy) * s), s
+
+    def _to_world(self, px, py):
+        c = self.canvas; w = max(c.winfo_width(), 300); h = max(c.winfo_height(), 150)
+        cx, cy, _ = self.view; _, _, s = self._transform(w, h)
+        return cx + (px - w / 2) / s, cy - (py - h / 2) / s
+
+    def _zoom(self, k):
+        cx, cy, z = self.view; self.view = (cx, cy, max(1., min(6., z * k))); self._redraw()
+
+    def _set_view(self, view):
+        self.view = view; self._redraw()
+
+    def _map_motion(self, e):
+        x, y = self._to_world(e.x, e.y); self.cursor_text.set('x %.2f, y %.2f м' % (x, y))
+
+    def _map_click(self, e, add):
+        point = tuple(round(v, 2) for v in self._to_world(e.x, e.y))
+        self.picked = (self.picked + [point]) if add else [point]
+        self.pick_text.set('Точка %.2f, %.2f' % point + ('; промежуточных: %d' % (len(self.picked) - 1) if len(self.picked) > 1 else ''))
+        self._redraw()
+
+    def _clear_picked(self):
+        self.picked = []; self.pick_text.set('Щелчок по карте — точка, Shift+щелчок — промежуточная'); self._redraw()
+
+    def _go_picked(self):
+        if self.picked: self.send('goto_xy:' + ';'.join('%.2f,%.2f' % p for p in self.picked))
+
+    def _redraw(self):
+        if self._last_t is not None: self._draw_map(self._last_t)
+
+    def _on(self, key):
+        layers = getattr(self, 'layers', None)
+        return True if layers is None else layers[key].get()
 
     def update(self, t):
         if not self.alive: return
@@ -322,6 +422,8 @@ class Dashboard:
         self.sim_rate_info.set(t.get('sim_rate_text', '1× — реальное время'))
         self.record_text.set('■ Остановить запись CSV' if t.get('recording') else '● Начать запись телеметрии CSV')
         for k, v in self.values.items(): v.set(t.get(k, '—'))
+        for k, v in self.summary_vars.items(): v.set(t.get(k, '—'))
+        self.pause_text.set('▶ Продолжить' if t.get('paused') else '⏸ Пауза')
         f = t.get('front_m', 2.); b = t.get('battery_pct', 100.)
         self.front_text.set('более 2 м' if f >= 1.99 else '%.2f м' % f); self.battery_text.set('%.0f %%' % b)
         self._fill(self.front_bar, f / 1.4, '#db8071' if f < .22 else '#5ca578'); self._fill(self.battery_bar, b / 100., '#db8071' if b < 15 else '#82b984')
@@ -343,52 +445,65 @@ class Dashboard:
         if recipe and recipe != self._recipe:
             self._recipe = recipe; self.recipe_box.configure(state='normal'); self.recipe_box.delete('1.0', 'end')
             self.recipe_box.insert('1.0', recipe); self.recipe_box.configure(state='disabled')
+        self._last_t = t
         self._draw_map(t)
 
     def _draw_map(self, t):
         c = self.canvas; c.delete('all'); w = max(c.winfo_width(), 300); h = max(c.winfo_height(), 150)
-        s = min((w - 12) / 10.2, (h - 12) / 8.2)
-        X = lambda x: w / 2 + x * s
-        Y = lambda y: h / 2 - y * s
+        X, Y, s = self._transform(w, h)
+        on = self._on
+        def line(points, **kw):
+            pts = []
+            for x, y in points[-600:]: pts.extend((X(x), Y(y)))
+            if len(pts) >= 4: c.create_line(*pts, **kw)
         if self.map:
             walls, furniture, dock = self.map
-            for cx, cy, sx, sy in furniture:
-                c.create_rectangle(X(cx - sx / 2), Y(cy + sy / 2), X(cx + sx / 2), Y(cy - sy / 2), fill='#e2dccd', outline='')
-            for cx, cy, sx, sy, _ in walls:
-                c.create_rectangle(X(cx - sx / 2), Y(cy + sy / 2), X(cx + sx / 2), Y(cy - sy / 2), fill='#9aa89f', outline='')
-            c.create_rectangle(X(dock[0] - .23), Y(dock[1] + .23), X(dock[0] + .23), Y(dock[1] - .23), outline=GREEN, width=2)
-            for label, x, y in [('СПАЛЬНЯ',-2.1,3.65), ('ВАННАЯ',1.7,3.75), ('ТУАЛЕТ',4,3.75), ('ГОСТИНАЯ',-3.3,-3.75), ('КУХНЯ',3.1,-3.75)]:
-                c.create_text(X(x), Y(y), text=label, fill='#586b61', font=('Segoe UI', 7, 'bold'))
-        path = t.get('path', [])
-        if len(path) > 1:
-            pts = []
-            for x, y in path[-600:]: pts.extend((X(x), Y(y)))
-            c.create_line(*pts, fill='#70ad86', width=2)
-        odom = t.get('odom_path') or []
-        if self.show_odom.get() and len(odom) > 1:
-            pts = []
-            for x, y in odom[-600:]: pts.extend((X(x), Y(y)))
-            c.create_line(*pts, fill='#aa6ac1', width=2, dash=(3, 3))
+            if on('furniture'):
+                for cx, cy, sx, sy in furniture:
+                    c.create_rectangle(X(cx - sx / 2), Y(cy + sy / 2), X(cx + sx / 2), Y(cy - sy / 2), fill='#e2dccd', outline='')
+            if on('plan'):
+                for cx, cy, sx, sy, _ in walls:
+                    c.create_rectangle(X(cx - sx / 2), Y(cy + sy / 2), X(cx + sx / 2), Y(cy - sy / 2), fill='#9aa89f', outline='')
+                c.create_rectangle(X(dock[0] - .23), Y(dock[1] + .23), X(dock[0] + .23), Y(dock[1] - .23), outline=GREEN, width=2)
+                for label, x, y in [('СПАЛЬНЯ',-2.1,3.65), ('ВАННАЯ',1.7,3.75), ('ТУАЛЕТ',4,3.75), ('ГОСТИНАЯ',-3.3,-3.75), ('КУХНЯ',3.1,-3.75)]:
+                    c.create_text(X(x), Y(y), text=label, fill='#586b61', font=('Segoe UI', 7, 'bold'))
+        if on('doors'):
+            for hx, dw, angle, open_, _ in t.get('doors') or []:     # leaf from the hinge, as it is in the scene
+                c.create_line(X(hx), Y(0), X(hx + dw * math.cos(angle)), Y(dw * math.sin(angle)), fill='#3d9a5f' if open_ else '#c2604f', width=3)
+        if on('vacuum') and t.get('vac_dock'):
+            vx, vy = t['vac_dock']; c.create_rectangle(X(vx - .18), Y(vy + .18), X(vx + .18), Y(vy - .18), outline='#29b6f6', width=2)
+        if on('trace'): line(t.get('path', []), fill='#70ad86', width=2)
+        if on('odom') if hasattr(self, 'layers') else self.show_odom.get(): line(t.get('odom_path') or [], fill='#aa6ac1', width=2, dash=(3, 3))
+        if on('estimate'): line(t.get('est_path') or [], fill='#3aa0c8', width=2, dash=(5, 2))
         route = t.get('route') or []
         p0 = t.get('pose')
-        if route and p0:
-            pts = [X(p0[0]), Y(p0[1])]
-            for x, y in route: pts.extend((X(x), Y(y)))
-            c.create_line(*pts, fill='#e0a33a', width=2, dash=(4, 3))
+        if on('goal') and route and p0:
+            line([p0[:2]] + list(route), fill='#e0a33a', width=2, dash=(4, 3))
             c.create_oval(X(route[-1][0]) - 4, Y(route[-1][1]) - 4, X(route[-1][0]) + 4, Y(route[-1][1]) + 4, outline='#e0a33a', width=2)
-        for bx, by, br in t.get('blocked') or []:      # spots where NOVA got stuck (temporary obstacles)
-            c.create_oval(X(bx - br), Y(by + br), X(bx + br), Y(by - br), outline='#c2604f', width=2)
-            c.create_line(X(bx) - 4, Y(by) - 4, X(bx) + 4, Y(by) + 4, fill='#c2604f', width=2)
-            c.create_line(X(bx) - 4, Y(by) + 4, X(bx) + 4, Y(by) - 4, fill='#c2604f', width=2)
+        if on('goal'):
+            for i, (px, py) in enumerate(getattr(self, 'picked', [])):   # points chosen on the map, not sent yet
+                last = i == len(self.picked) - 1
+                c.create_oval(X(px) - 5, Y(py) - 5, X(px) + 5, Y(py) + 5, outline='#e0a33a' if last else '#b88a3a', width=2, dash=None if last else (2, 2))
+        if on('blocked'):
+            for bx, by, br in t.get('blocked') or []:      # spots where NOVA got stuck (temporary obstacles)
+                c.create_oval(X(bx - br), Y(by + br), X(bx + br), Y(by - br), outline='#c2604f', width=2)
+                c.create_line(X(bx) - 4, Y(by) - 4, X(bx) + 4, Y(by) + 4, fill='#c2604f', width=2)
+                c.create_line(X(bx) - 4, Y(by) + 4, X(bx) + 4, Y(by) - 4, fill='#c2604f', width=2)
         vac = t.get('vacuum')
-        if vac: c.create_oval(X(vac[0]) - 3, Y(vac[1]) - 3, X(vac[0]) + 3, Y(vac[1]) + 3, fill='#29b6f6', outline='')
+        if on('vacuum') and vac: c.create_oval(X(vac[0]) - 3, Y(vac[1]) - 3, X(vac[0]) + 3, Y(vac[1]) + 3, fill='#29b6f6', outline='')
         human = t.get('human')
-        if human:
+        if on('human') and human:
             hx, hy = X(human[0]), Y(human[1]); c.create_oval(hx - 7, hy - 7, hx + 7, hy + 7, fill='#c2604f', outline='white', width=1)
             c.create_text(hx, hy, text='H', fill='white', font=('Segoe UI', 7, 'bold'))
         p = t.get('pose')
-        if p:
-            import math
+        if p and on('sensors'):
+            # Each distance sensor: its direction and the measured distance (2 m = nothing in range).
+            ca, sa = math.cos(p[2]), math.sin(p[2])
+            for (sx, sy), yaw, value in t.get('sensors') or []:
+                ox, oy = p[0] + ca * sx - sa * sy, p[1] + sa * sx + ca * sy; a = p[2] + yaw; d = min(value, 2.)
+                colour = '#c2604f' if d < .3 else '#e0a33a' if d < .8 else '#9fc7ad'
+                c.create_line(X(ox), Y(oy), X(ox + d * math.cos(a)), Y(oy + d * math.sin(a)), fill=colour, width=1, dash=None if d < 1.99 else (2, 3))
+        if p and on('robot'):
             px, py = X(p[0]), Y(p[1]); c.create_oval(px - 7, py - 7, px + 7, py + 7, fill=GREEN, outline='white', width=1)
             c.create_text(px, py, text='R', fill='white', font=('Segoe UI', 7, 'bold'))
             c.create_line(px, py, px + 13 * math.cos(p[2]), py - 13 * math.sin(p[2]), fill=GREEN, width=2, arrow='last')

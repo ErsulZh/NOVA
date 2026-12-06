@@ -64,6 +64,9 @@ def rect(cx, cy, sx, sy):
 
 
 COLLIDERS = [rect(cx, cy, sx, sy) for cx, cy, sx, sy, _ in WALLS] + [rect(*f) for f in FURNITURE]
+# Door leaves when open (auto doors open as NOVA approaches): 4 cm thick panels along +Y from the hinge.
+# Not in COLLIDERS (a closed door stands in the doorway), but NOVA's grid planner keeps clear of them.
+DOOR_LEAVES = [(hx - .02, hx + .02, 0.0, w) for hx, w, _ in DOORS]
 
 
 # Robot footprint in its own frame (x forward, metres), from the bounding objects in build_house_world.py:
