@@ -66,6 +66,82 @@ def rect(cx, cy, sx, sy):
 COLLIDERS = [rect(cx, cy, sx, sy) for cx, cy, sx, sy, _ in WALLS] + [rect(*f) for f in FURNITURE]
 
 
+# Robot footprint in its own frame (x forward, metres), from the bounding objects in build_house_world.py:
+# body box x -0.17..0.06, wheels out to y = +/-0.13. The rotation centre (wheel axle) is at x = 0, so the
+# rear corners sweep a circle of FOOTPRINT_RADIUS when NOVA turns in place.
+FOOTPRINT = (-0.17, 0.06, -0.13, 0.13)
+FOOTPRINT_RADIUS = math.hypot(FOOTPRINT[0], FOOTPRINT[2])   # 0.214 m
+
+
+def footprint_points(x, y, yaw, n=6):
+    """Points along the outline of the robot footprint in world coordinates."""
+    x0, x1, y0, y1 = FOOTPRINT; c, s = math.cos(yaw), math.sin(yaw); pts = []
+    for i in range(n):
+        t = i / n
+        for px, py in ((x0 + (x1 - x0) * t, y0), (x1, y0 + (y1 - y0) * t), (x1 - (x1 - x0) * t, y1), (x0, y1 - (y1 - y0) * t)):
+            pts.append((x + c * px - s * py, y + s * px + c * py))
+    return pts
+
+
+def footprint_clearance(x, y, yaw, colliders=None):
+    """Smallest gap between the robot outline and walls / furniture (negative = overlap)."""
+    best = 9.0
+    for px, py in footprint_points(x, y, yaw):
+        for x0, x1, y0, y1 in (colliders or COLLIDERS):
+            dx = max(x0 - px, 0.0, px - x1); dy = max(y0 - py, 0.0, py - y1)
+            d = math.hypot(dx, dy)
+            if d == 0.0:
+                d = -min(px - x0, x1 - px, py - y0, y1 - py)
+            best = min(best, d)
+    return best
+
+
+def nearest_obstacle(x, y, colliders=None):
+    """Distance from a point to the nearest wall / furniture and the unit vector pointing away from it."""
+    best = (9.0, 0.0, 0.0)
+    for x0, x1, y0, y1 in (colliders or COLLIDERS):
+        px, py = max(x0, min(x, x1)), max(y0, min(y, y1))
+        d = math.hypot(x - px, y - py)
+        if d < best[0]:
+            best = (d, (x - px) / d, (y - py) / d) if d > 1e-9 else (0.0, 0.0, 0.0)
+    return best
+
+
+def spin_clearance(x, y):
+    """Free space left when NOVA turns in place here (negative = a rear corner would hit something)."""
+    return nearest_obstacle(x, y)[0] - FOOTPRINT_RADIUS
+
+
+def _straight_free(x, y, heading, distance, margin):
+    steps = max(1, int(abs(distance) / .04))
+    return all(footprint_clearance(x + distance * i / steps * math.cos(heading), y + distance * i / steps * math.sin(heading), heading) > margin
+               for i in range(1, steps + 1))
+
+
+def unwedge_plan(x, y, yaw, margin=.02):
+    """When turning in place here would hit something: the cheapest contact-free 'turn a little, then drive
+    straight' manoeuvre to a spot where turning in place is safe. Returns (heading, distance) or None."""
+    if spin_clearance(x, y) >= margin:
+        return None
+    best = None
+    for direction in (1, -1):
+        for k in range(0, 19):                            # turn 0..180 degrees in 10 degree steps
+            heading = yaw + direction * math.radians(10 * k)
+            if k and min(footprint_clearance(x, y, heading - direction * math.radians(5)), footprint_clearance(x, y, heading)) <= .01:
+                break                                     # cannot turn further this way without touching
+            for sign in (1, -1):
+                for i in range(1, 9):                     # 5 .. 40 cm
+                    d = sign * .05 * i
+                    if not _straight_free(x, y, heading, d, .01):
+                        break
+                    if spin_clearance(x + d * math.cos(heading), y + d * math.sin(heading)) >= margin:
+                        cost = .25 * math.radians(10 * k) + abs(d) + (.1 if d < 0 else 0.)   # prefer forward
+                        if best is None or cost < best[0]:
+                            best = (cost, heading, d)
+                        break
+    return (best[1], best[2]) if best else None
+
+
 def room_of(x, y):
     """Name of the room that contains a point (for messages and the dock planner)."""
     if y > 0:

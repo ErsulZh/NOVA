@@ -33,8 +33,14 @@ cases = [
     ('resident daily routine', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"human:daily"]]', 'NOVA_TEST_TIME': '180'}, ['Заправляет кровать', 'Умывается в ванной', 'Готовит у плиты', 'Отдыхает на диване']),
     ('resident obstacle', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HUMAN_POS': '-0.9,-1.3', 'NOVA_TEST_TIME': '15'}, ['Стоит в гостиной']),
     ('simulation 4x', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"simrate:4"]]', 'NOVA_TEST_TIME': '10'}, ['Время симуляции: 4×']),
+    ('blocked doorway', {'NOVA_TEST_SCENARIO': 'blocked_door', 'NOVA_TEST_GOTO': 'bedroom', 'NOVA_TEST_TIME': '80'}, ['Запомнила препятствие', 'Не могу доехать: спальня', 'state=NOPATH', 'wheels=(0.000,0.000)']),
+    ('clear trace', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_ACTIONS': '[[9.5,"clear_path"]]', 'NOVA_TEST_TIME': '10'}, ['Траектория на карте очищена']),
     ('simulated gas scenario', {'NOVA_TEST_SCENARIO': 'gas', 'NOVA_TEST_TIME': '40', 'NOVA_TEST_HIDE_CAMERA': '0'}, ['Фото места утечки сохранено', 'Учебный сигнал газа ниже порога']),
 ]
+
+only = [s.strip() for s in os.environ.get('NOVA_SMOKE_ONLY', '').split(',') if s.strip()]
+if only:  # e.g. NOVA_SMOKE_ONLY="clear trace,return to dock"
+    cases = [case for case in cases if case[0] in only]
 
 failures = []
 with tempfile.TemporaryDirectory(prefix='nova_tests_') as temp:
@@ -71,6 +77,8 @@ with tempfile.TemporaryDirectory(prefix='nova_tests_') as temp:
             missing.append('resident collision clearance')
         if label == 'simulation 4x' and result and not (result['clock_requested'] == 4 and 0 < result['clock_actual'] < 4.5):
             missing.append('4x clock request or measured speed invalid')
+        if label == 'clear trace' and result and (result['map_path_len'] > 40 or result['odom_path_len'] > 40 or math.dist(result['position'][:2], result['start'][:2]) < .3):
+            missing.append('trace not cleared, or the robot was reset instead')
         if result and math.dist(result['map_path_last'][:2], result['position'][:2]) > .025:
             missing.append('map trace does not track simulation position')
         if run.returncode != 0 or not final or missing:
@@ -78,6 +86,8 @@ with tempfile.TemporaryDirectory(prefix='nova_tests_') as temp:
             print('FAIL', label, 'exit=', run.returncode, 'missing=', missing, '\n', output, flush=True)
         else:
             print('PASS', label, final, flush=True)
+            if os.environ.get('NOVA_SMOKE_VERBOSE') == '1':
+                print('\n'.join(line for line in output.splitlines() if line.startswith('NOVA:')), flush=True)
     except subprocess.TimeoutExpired:
         failures.append(label)
         print('FAIL', label, 'timed out', flush=True)

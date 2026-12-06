@@ -113,7 +113,7 @@ class Dashboard:
         self.title(drive, 'СЦЕНАРИИ')
         sc = tk.Frame(drive, bg=CARD); sc.pack(fill='x', padx=14)
         scenarios = [('Дом · обход комнат', 'room'), ('Коробка впереди', 'box'), ('Низкая коробка', 'low_box'), ('Коробка сзади', 'rear_box'), ('Узкий проход', 'corridor'), ('Движущийся человек', 'person'),
-                     ('Низкий заряд', 'battery'), ('Отказ датчика', 'fault'), ('Газ · имитация', 'gas')]
+                     ('Низкий заряд', 'battery'), ('Отказ датчика', 'fault'), ('Газ · имитация', 'gas'), ('Дверь спальни перекрыта', 'blocked_door')]
         for i, (label, cmd) in enumerate(scenarios):
             self.button(sc, label, lambda c=cmd: self.send('scenario:' + c), OFF_BG, INK, 9).grid(row=i // 2, column=i % 2, sticky='ew', padx=3, pady=3, ipady=1)
         sc.grid_columnconfigure(0, weight=1); sc.grid_columnconfigure(1, weight=1)
@@ -174,7 +174,9 @@ class Dashboard:
         self.title(telemetry, 'КАРТА ДОМА · ВИД СВЕРХУ')
         self.canvas = tk.Canvas(telemetry, width=400, height=270, bg='#f3f7f3', highlightthickness=0); self.canvas.pack(fill='x', padx=14)
         self.show_odom = tk.BooleanVar(value=False)
-        tk.Checkbutton(telemetry, text='Показать оценку пути по энкодерам', variable=self.show_odom, bg=CARD, fg=INK, activebackground=CARD).pack(anchor='w', padx=14)
+        maprow = tk.Frame(telemetry, bg=CARD); maprow.pack(fill='x', padx=14)
+        tk.Checkbutton(maprow, text='Показать оценку пути по энкодерам', variable=self.show_odom, bg=CARD, fg=INK, activebackground=CARD).pack(side='left')
+        self.button(maprow, '✕ Очистить траекторию', lambda: self.send('clear_path'), '#eaf1ec', INK, 8).pack(side='right')
         tk.Label(telemetry, text='R — робот, H — человек, синяя точка — пылесос.\nЗелёная линия — положение в Webots; пунктир — одометрия.\nВерх карты = +Y мира, а не обязательно верх экрана Webots.', bg=CARD, fg=MUTED, font=('Segoe UI', 8), justify='left').pack(anchor='w', padx=17, pady=5)
         self.title(telemetry, 'ЖУРНАЛ')
         self.logbox = tk.Listbox(telemetry, height=5, bg='#f5f8f5', fg=INK, relief='flat', font=('Segoe UI', 8), highlightthickness=0); self.logbox.pack(fill='both', expand=True, padx=14, pady=(0, 14))
@@ -355,7 +357,7 @@ class Dashboard:
             for cx, cy, sx, sy, _ in walls:
                 c.create_rectangle(X(cx - sx / 2), Y(cy + sy / 2), X(cx + sx / 2), Y(cy - sy / 2), fill='#9aa89f', outline='')
             c.create_rectangle(X(dock[0] - .23), Y(dock[1] + .23), X(dock[0] + .23), Y(dock[1] - .23), outline=GREEN, width=2)
-            for label, x, y in [('СПАЛЬНЯ',-2.1,3.65), ('ВАННАЯ',1.7,3.75), ('ТУАЛЕТ',4,3.75), ('ГОСТИНАЯ',-2.0,-3.75), ('КУХНЯ',3.1,-3.75)]:
+            for label, x, y in [('СПАЛЬНЯ',-2.1,3.65), ('ВАННАЯ',1.7,3.75), ('ТУАЛЕТ',4,3.75), ('ГОСТИНАЯ',-3.3,-3.75), ('КУХНЯ',3.1,-3.75)]:
                 c.create_text(X(x), Y(y), text=label, fill='#586b61', font=('Segoe UI', 7, 'bold'))
         path = t.get('path', [])
         if len(path) > 1:
@@ -374,6 +376,10 @@ class Dashboard:
             for x, y in route: pts.extend((X(x), Y(y)))
             c.create_line(*pts, fill='#e0a33a', width=2, dash=(4, 3))
             c.create_oval(X(route[-1][0]) - 4, Y(route[-1][1]) - 4, X(route[-1][0]) + 4, Y(route[-1][1]) + 4, outline='#e0a33a', width=2)
+        for bx, by, br in t.get('blocked') or []:      # spots where NOVA got stuck (temporary obstacles)
+            c.create_oval(X(bx - br), Y(by + br), X(bx + br), Y(by - br), outline='#c2604f', width=2)
+            c.create_line(X(bx) - 4, Y(by) - 4, X(bx) + 4, Y(by) + 4, fill='#c2604f', width=2)
+            c.create_line(X(bx) - 4, Y(by) + 4, X(bx) + 4, Y(by) - 4, fill='#c2604f', width=2)
         vac = t.get('vacuum')
         if vac: c.create_oval(X(vac[0]) - 3, Y(vac[1]) - 3, X(vac[0]) + 3, Y(vac[1]) + 3, fill='#29b6f6', outline='')
         human = t.get('human')

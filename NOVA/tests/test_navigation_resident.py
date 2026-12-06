@@ -98,6 +98,16 @@ class RecoveryTests(unittest.TestCase):
         action = recovery.update(5.1, 0, 0, 3, 3, .2, 1, .3, .1, (1, 0))
         self.assertLess(action[0], 0); self.assertGreater(action[1], 0)
 
+    def test_turning_to_face_the_goal_is_not_stuck_but_wiggling_is(self):
+        r = Recovery(); goal = (0, 2)                     # goal straight to the left of a robot facing +X
+        r.update(0, 0, 0, -2.5, 2.5, 1, 1, 1, 1, goal, 0.0)
+        self.assertIsNone(r.update(4.0, 0, 0, -2.5, 2.5, 1, 1, 1, 1, goal, 1.2))   # now nearly facing the goal
+        self.assertIsNone(r.update(8.5, 0, 0, 4, 4, 1, 1, 1, 1, goal, 1.5))
+        w = Recovery()
+        for t in range(0, 12):                            # heading swings +-0.6 rad without facing the goal better
+            action = w.update(t * .5, 0, 0, 3, 3, .2, 1, 1, 1, goal, 0.0 if t % 2 else -.6)
+        self.assertIsNotNone(action)
+
     def test_repeated_failure_requests_replanning(self):
         r = Recovery(); goal = (1, 0)
         r.update(0, 0, 0, 3, 3, .2, 1, .3, 1, goal)
