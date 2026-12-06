@@ -1,0 +1,87 @@
+"""Run deterministic, offline Webots integration checks (no Gemini/microphone)."""
+import json
+import math
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+home = os.environ.get('WEBOTS_HOME', '')
+exe = os.environ.get('NOVA_WEBOTS_EXE') or str(Path(home) / 'msys64' / 'mingw64' / 'bin' / 'webots.exe')
+world = os.environ.get('NOVA_TEST_WORLD') or str(Path(__file__).resolve().parents[1] / 'worlds' / 'NOVA_home.wbt')
+if not Path(exe).is_file() or not Path(world).is_file():
+    raise SystemExit('Set WEBOTS_HOME (or NOVA_WEBOTS_EXE) and, if necessary, NOVA_TEST_WORLD to existing paths.')
+
+base = {k: v for k, v in os.environ.items() if not k.startswith('NOVA_TEST')}
+base.update({'NOVA_TEST': '1', 'PYTHONUTF8': '1', 'NOVA_TEST_HIDE_CAMERA': '1'})
+cases = [
+    ('forward obstacle', {'NOVA_TEST_SCENARIO': 'box', 'NOVA_TEST_TIME': '10'}, ['Препятствие: выбираю направление', 'NOVA_TEST scenario=box']),
+    ('low obstacle', {'NOVA_TEST_SCENARIO': 'low_box', 'NOVA_TEST_TIME': '8'}, ['Препятствие: выбираю направление']),
+    ('narrow passage', {'NOVA_TEST_SCENARIO': 'corridor', 'NOVA_TEST_TIME': '10'}, ['NOVA_TEST scenario=corridor']),
+    ('moving obstacle', {'NOVA_TEST_SCENARIO': 'person', 'NOVA_TEST_TIME': '12'}, ['Препятствие: выбираю направление', 'NOVA_TEST scenario=person']),
+    ('rear obstacle', {'NOVA_TEST_SCENARIO': 'rear_box', 'NOVA_TEST_HOLD': 'back', 'NOVA_TEST_TIME': '8'}, ['NOVA_TEST scenario=rear_box']),
+    ('invalid distance', {'NOVA_TEST_SCENARIO': 'box', 'NOVA_TEST_INVALID_SENSOR': '1', 'NOVA_TEST_TIME': '4'}, ['state=FAULT', 'wheels=(0.000,0.000)']),
+    ('emergency latch', {'NOVA_TEST_SCENARIO': 'box', 'NOVA_TEST_ACTIONS': '[[1,"estop"],[2,"scenario:room"]]', 'NOVA_TEST_TIME': '5'}, ['state=EMERGENCY', 'wheels=(0.000,0.000)']),
+    ('emergency release', {'NOVA_TEST_SCENARIO': 'box', 'NOVA_TEST_ACTIONS': '[[1,"estop"],[2,"release"]]', 'NOVA_TEST_TIME': '5'}, ['Остановка снята', 'state=MANUAL', 'wheels=(0.000,0.000)']),
+    ('return to dock', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_AUTO': '1', 'NOVA_TEST_TIME': '30'}, ['Робот на станции', 'state=CHARGING']),
+    ('house tour', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_TIME': '110'}, ['Обход дома: спальня', 'Обход дома: ванная', 'Обход дома: туалет', 'Обход дома: кухня']),
+    ('stuck recovery', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_PIN_SECONDS': '7', 'NOVA_TEST_TIME': '25'}, ['Застрял: отъезжаю назад']),
+    ('resident sofa', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"human:sofa"]]', 'NOVA_TEST_TIME': '12'}, ['Отдыхает на диване']),
+    ('resident daily routine', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"human:daily"]]', 'NOVA_TEST_TIME': '180'}, ['Заправляет кровать', 'Умывается в ванной', 'Готовит у плиты', 'Отдыхает на диване']),
+    ('resident obstacle', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HUMAN_POS': '-0.9,-1.3', 'NOVA_TEST_TIME': '15'}, ['Стоит в гостиной']),
+    ('simulation 4x', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"simrate:4"]]', 'NOVA_TEST_TIME': '10'}, ['Время симуляции: 4×']),
+    ('simulated gas scenario', {'NOVA_TEST_SCENARIO': 'gas', 'NOVA_TEST_TIME': '40', 'NOVA_TEST_HIDE_CAMERA': '0'}, ['Фото места утечки сохранено', 'Учебный сигнал газа ниже порога']),
+]
+
+failures = []
+with tempfile.TemporaryDirectory(prefix='nova_tests_') as temp:
+  for index, (label, settings, required) in enumerate(cases):
+    env = dict(base, **settings)
+    result_file = Path(temp) / ('result_%d.json' % index)
+    env['NOVA_TEST_RESULT_PATH'] = str(result_file)
+    try:
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+        run = subprocess.run([exe, '--batch', '--mode=fast', '--no-rendering', '--stdout', '--stderr', '--port=%d' % port, world],
+                             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+        output = run.stdout.decode('utf-8', errors='replace')
+        result = json.loads(result_file.read_text(encoding='utf-8')) if result_file.is_file() else None
+        final = ('NOVA_TEST scenario=%s position=%s front=%.3f rear=%.3f wheels=(%.3f,%.3f) state=%s' %
+                 (result['scenario'], result['position'], result['front'], result['rear'], *result['wheels'], result['state'])) if result else ''
+        combined = output + '\n' + final
+        missing = [text for text in required if text not in (final if text.startswith(('state=', 'wheels=')) else combined)]
+        if label == 'narrow passage' and result:
+            if result['position'][0] < .1:
+                missing.append('robot did not pass the narrow passage')
+        if label == 'rear obstacle' and result:
+            if result['rear'] < .115 or max(map(abs, result['wheels'])) > .03:
+                missing.append('rear obstacle clearance / near-zero wheel targets')
+        if label == 'low obstacle':
+            match = re.search(r'raw=([0-9.]+) low=\(([0-9.]+),([0-9.]+)\)', output)
+            if not match or float(match.group(1)) < 1.9 or min(float(match.group(2)), float(match.group(3))) > .8:
+                missing.append('low sensors did not detect the box missed by the upper sensor')
+        if label == 'stuck recovery' and result and math.hypot(result['position'][0] + 1.5, result['position'][1] + 1.3) < 1:
+            missing.append('robot did not leave after synthetic blockage was released')
+        if label == 'resident sofa' and result and not (result['human_phase'] == 'activity' and result['human_activity'] == 'sofa' and result['human_sit'] > .95):
+            missing.append('resident did not sit on sofa')
+        if label == 'resident obstacle' and result and (result['human_min_distance'] is None or result['human_min_distance'] < .32):
+            missing.append('resident collision clearance')
+        if label == 'simulation 4x' and result and not (result['clock_requested'] == 4 and 0 < result['clock_actual'] < 4.5):
+            missing.append('4x clock request or measured speed invalid')
+        if result and math.dist(result['map_path_last'][:2], result['position'][:2]) > .025:
+            missing.append('map trace does not track simulation position')
+        if run.returncode != 0 or not final or missing:
+            failures.append(label)
+            print('FAIL', label, 'exit=', run.returncode, 'missing=', missing, '\n', output, flush=True)
+        else:
+            print('PASS', label, final, flush=True)
+    except subprocess.TimeoutExpired:
+        failures.append(label)
+        print('FAIL', label, 'timed out', flush=True)
+
+if failures:
+    print('Failed:', ', '.join(failures), file=sys.stderr)
+    raise SystemExit(1)

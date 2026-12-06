@@ -15,6 +15,8 @@ set "PYTHONIOENCODING=utf-8"
 rem ---- Webots R2025a
 set "WEBOTS="
 if defined WEBOTS_HOME if exist "%WEBOTS_HOME%\msys64\mingw64\bin\webotsw.exe" set "WEBOTS=%WEBOTS_HOME%\msys64\mingw64\bin\webotsw.exe"
+if not defined WEBOTS if exist "%ROOT%..\Webots_Runtime\msys64\mingw64\bin\webotsw.exe" set "WEBOTS=%ROOT%..\Webots_Runtime\msys64\mingw64\bin\webotsw.exe"
+if not defined WEBOTS if exist "%ROOT%..\..\Webots_Runtime\msys64\mingw64\bin\webotsw.exe" set "WEBOTS=%ROOT%..\..\Webots_Runtime\msys64\mingw64\bin\webotsw.exe"
 if not defined WEBOTS if exist "%LOCALAPPDATA%\Programs\Webots\msys64\mingw64\bin\webotsw.exe" set "WEBOTS=%LOCALAPPDATA%\Programs\Webots\msys64\mingw64\bin\webotsw.exe"
 if not defined WEBOTS if exist "%ProgramFiles%\Webots\msys64\mingw64\bin\webotsw.exe" set "WEBOTS=%ProgramFiles%\Webots\msys64\mingw64\bin\webotsw.exe"
 if not defined WEBOTS for /f "delims=" %%W in ('where webotsw.exe 2^>nul') do if not defined WEBOTS set "WEBOTS=%%W"
@@ -42,17 +44,11 @@ if not defined PYDIR (
   goto fail
 )
 
-rem Webots Python controllers can fail on Cyrillic paths, so the project is opened
-rem through a Latin junction that points to the same folder (no files are copied).
+rem Webots Python controllers can fail on Cyrillic paths. Create a fresh junction
+rem without ever removing an existing folder or junction belonging to the user.
 set "RUNDIR=%PROJECT%"
-set "LINK=%SystemDrive%\NOVA_Webots"
-if exist "%LINK%" rmdir "%LINK%" >nul 2>&1
+set "LINK=%TEMP%\NOVA_Webots_%RANDOM%_%RANDOM%"
 if not exist "%LINK%" mklink /J "%LINK%" "%PROJECT%" >nul 2>&1
-if not exist "%LINK%\%WORLD_REL%" (
-  set "LINK=%USERPROFILE%\NOVA_Webots"
-  if exist "%USERPROFILE%\NOVA_Webots" rmdir "%USERPROFILE%\NOVA_Webots" >nul 2>&1
-  mklink /J "%USERPROFILE%\NOVA_Webots" "%PROJECT%" >nul 2>&1
-)
 if exist "%LINK%\%WORLD_REL%" set "RUNDIR=%LINK%"
 
 echo  NOVA Webots-та ашылуда...
@@ -61,7 +57,6 @@ echo    Python : %PYDIR%
 echo    Әлем   : %RUNDIR%\%WORLD_REL%
 echo  Симуляция Real-time режимінде өзі басталады, пульт бөлек терезеде ашылады.
 start "" "%WEBOTS%" --mode=realtime "%RUNDIR%\%WORLD_REL%"
-timeout /t 4 >nul
 goto end
 
 :check

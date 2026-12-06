@@ -51,6 +51,8 @@ class SmartHome:
         self.sv = sv
         self.view = sv.getFromDef('VIEW')
         self.face_view = None
+        self.human_view = False
+        self.initial_fov = self.view.getField('fieldOfView').getSFFloat() if self.view else .785
         self.ac = True
         self.doors_all_open = False
         self.curtains = True
@@ -188,10 +190,17 @@ class SmartHome:
         return {'ac': self.ac, 'doors': self.doors_all_open, 'curtains': self.curtains, 'windows': self.windows, 'vacuum': self.vacuum}
 
     # ---------------------------------------------------------------- camera
-    def set_view(self, kind, nova_xy=None, nova_yaw=0.0):
+    def set_view(self, kind, nova_xy=None, nova_yaw=0.0, resident_xy=None, resident_yaw=0.0):
         if not self.view:
             return
         self.face_view = None
+        self.human_view = False
+        self.view.getField('fieldOfView').setSFFloat(1.55 if kind == 'human' else self.initial_fov)
+        if kind == 'human' and resident_xy:
+            self.view.getField('follow').setSFString('')
+            self.human_view = True
+            self.human_view_step(resident_xy, resident_yaw)
+            return
         if kind == 'face' and nova_xy:
             # Camera in front of NOVA looking at its face; moved every step by face_view_step().
             self.view.getField('follow').setSFString('')
@@ -240,10 +249,21 @@ class SmartHome:
         self.view.getField('position').setSFVec3f(list(eye))
         self.view.getField('orientation').setSFRotation(L.look_at(eye, (x, y, 0.22)))
 
-    def update(self, dt, nova_xy):
+    def human_view_step(self, resident_xy, resident_yaw=0.0):
+        if not self.view or not self.human_view or resident_xy is None:
+            return
+        x, y = resident_xy
+        c, s = math.cos(resident_yaw), math.sin(resident_yaw)
+        eye = (max(-4.75, min(4.75, x + 2.1 * c - 1.1 * s)), max(-3.75, min(3.75, y + 2.1 * s + 1.1 * c)), 2.25)
+        self.view.getField('position').setSFVec3f(list(eye))
+        self.view.getField('orientation').setSFRotation(L.look_at(eye, (x, y, .78)))
+
+    def update(self, dt, nova_xy, resident_xy=None):
         k = min(1.0, dt * 10)
         for d in self.doors:
             open_ = d['manual'] or math.hypot(nova_xy[0] - d['center'][0], nova_xy[1] - d['center'][1]) < 1.15
+            if resident_xy is not None:
+                open_ = open_ or math.hypot(resident_xy[0] - d['center'][0], resident_xy[1] - d['center'][1]) < 1.15
             if open_ != d['open']:
                 d['open'] = open_
                 _set_color(d['led'], GREEN if open_ else RED, GREEN_GLOW if open_ else RED_GLOW)

@@ -9,5 +9,15 @@ NOVA/logs/
 # Python / editors / OS
 __pycache__/
 *.py[cod]
+*.blend1
+*.blend2
+*.wbproj
+*.wbt~
+# Local temporary meshes from the previous repository layout; retain on disk.
+/protos/meshes/dark.obj
+/protos/meshes/glass.obj
+/protos/meshes/light.obj
+/protos/meshes/metal.obj
+/protos/meshes/seam.obj
 .DS_Store
 Thumbs.db

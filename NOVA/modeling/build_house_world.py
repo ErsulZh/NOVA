@@ -275,6 +275,11 @@ out.append('''DEF OBSTACLE Solid {
   children [ Shape { appearance %s geometry DEF OBSTACLE_BOX Box { size 0.35 0.48 0.36 } } ]
   boundingObject USE OBSTACLE_BOX
 }
+DEF LOW_OBSTACLE Solid {
+  translation 4 0 -3 name "low box obstacle"
+  children [ Shape { appearance %s geometry DEF LOW_OBSTACLE_BOX Box { size 0.22 0.35 0.07 } } ]
+  boundingObject USE LOW_OBSTACLE_BOX
+}
 DEF PASSAGE_LEFT Solid {
   translation 1 0 -3 name "passage left"
   children [ Shape { appearance %s geometry DEF PASSAGE_BOX Box { size 0.9 0.18 0.44 } } ]
@@ -294,10 +299,71 @@ DEF PERSON Solid {
     Pose { translation 0 -0.07 0.30 children [ Shape { appearance %s geometry Cylinder { radius 0.055 height 0.60 } } ] }
   ]
   boundingObject Pose { translation 0 0 0.75 children [ Cylinder { radius 0.17 height 1.5 } ] }
-}''' % (app(0xa1734f, 0.8), app(0xb3ab96, 0.9), app(0xb3ab96, 0.9), app(0x476d91, 1.0), app(0xbf9170, 1.0),
+}''' % (app(0xa1734f, 0.8), app(0x99704f, 0.8), app(0xb3ab96, 0.9), app(0xb3ab96, 0.9), app(0x476d91, 1.0), app(0xbf9170, 1.0),
         app(0x383f4c, 1.0), app(0x383f4c, 1.0)))
 
-# ---------------------------------------------------------------- NOVA robot (unchanged hardware)
+# A separate resident with individually animated limbs. The supervisor moves
+# this stylised kinematic actor; the original moving-obstacle scenario remains.
+out.append('''DEF RESIDENT Solid {
+  translation -2 -1.9 -5
+  name "resident - animated simulation actor"
+  children [
+    DEF RESIDENT_TORSO Pose { translation 0 0 1.14 children [
+      Shape { appearance %s geometry Capsule { radius 0.19 height 0.53 } }
+      Pose { translation 0 0 0.42 children [ Shape { appearance %s geometry Sphere { radius 0.13 subdivision 3 } } ] }
+      Pose { translation -0.02 0 0.52 children [ Shape { appearance %s geometry Sphere { radius 0.115 subdivision 3 } } ] }
+      Pose { translation 0.12 0.05 0.44 children [ Shape { appearance %s geometry Sphere { radius 0.012 } } ] }
+      Pose { translation 0.12 -0.05 0.44 children [ Shape { appearance %s geometry Sphere { radius 0.012 } } ] }
+    ] }
+    DEF RESIDENT_ARM_L Pose { translation 0 0.23 1.32 children [
+      Pose { translation 0 0 -0.21 children [ Shape { appearance %s geometry Capsule { radius 0.06 height 0.42 } } ] }
+      Pose { translation 0 0 -0.44 children [ Shape { appearance %s geometry Sphere { radius 0.055 } } ] }
+    ] }
+    DEF RESIDENT_ARM_R Pose { translation 0 -0.23 1.32 children [
+      Pose { translation 0 0 -0.21 children [ Shape { appearance %s geometry Capsule { radius 0.06 height 0.42 } } ] }
+      Pose { translation 0 0 -0.44 children [ Shape { appearance %s geometry Sphere { radius 0.055 } } ] }
+    ] }
+    DEF RESIDENT_LEG_L Pose { translation 0 0.095 0.86 children [
+      Pose { translation 0 0 -0.20 children [ Shape { appearance %s geometry Capsule { radius 0.075 height 0.4 } } ] }
+      DEF RESIDENT_SHIN_L Pose { translation 0 0 -0.40 children [
+        Pose { translation 0 0 -0.19 children [ Shape { appearance %s geometry Capsule { radius 0.065 height 0.38 } } ] }
+        Pose { translation 0.06 0 -0.39 children [ Shape { appearance %s geometry Box { size 0.22 0.13 0.08 } } ] }
+      ] }
+    ] }
+    DEF RESIDENT_LEG_R Pose { translation 0 -0.095 0.86 children [
+      Pose { translation 0 0 -0.20 children [ Shape { appearance %s geometry Capsule { radius 0.075 height 0.4 } } ] }
+      DEF RESIDENT_SHIN_R Pose { translation 0 0 -0.40 children [
+        Pose { translation 0 0 -0.19 children [ Shape { appearance %s geometry Capsule { radius 0.065 height 0.38 } } ] }
+        Pose { translation 0.06 0 -0.39 children [ Shape { appearance %s geometry Box { size 0.22 0.13 0.08 } } ] }
+      ] }
+    ] }
+  ]
+  boundingObject Pose { translation 0 0 0.82 children [ Capsule { radius 0.19 height 1.45 } ] }
+}''' % (app(0x557d9c), app(0xc99578), app(0x45352e), app(0x1f2629), app(0x1f2629),
+        app(0x557d9c), app(0xc99578), app(0x557d9c), app(0xc99578),
+        app(0x35445c), app(0x35445c), app(0x22282e), app(0x35445c), app(0x35445c), app(0x22282e)))
+
+# ---------------------------------------------------------------- NOVA robot: visual meshes from the editable Blender assembly
+ASSEMBLY_APPEARANCE = {
+    'shell': 'baseColor 0.88 0.90 0.89 roughness 0.32 metalness 0',
+    'panel': 'baseColor 0.82 0.85 0.84 roughness 0.38 metalness 0',
+    'seam': 'baseColor 0.19 0.22 0.22 roughness 0.75 metalness 0',
+    'dark': 'baseColor 0.035 0.042 0.044 roughness 0.53 metalness 0',
+    'lens': 'baseColor 0.008 0.028 0.037 roughness 0.12 metalness 0.15',
+    'lenscoat': 'baseColor 0.035 0.16 0.19 roughness 0.16 metalness 0.38',
+    'lamp': 'baseColor 0.95 0.78 0.49 emissiveColor 0.9 0.7 0.4 emissiveIntensity 1 roughness 0.25 metalness 0',
+    'steel': 'baseColor 0.36 0.39 0.39 roughness 0.24 metalness 0.75',
+    'rubber': 'baseColor 0.014 0.018 0.021 roughness 0.81 metalness 0',
+    'tread': 'baseColor 0.025 0.028 0.029 roughness 0.74 metalness 0',
+}
+
+def assembly_shapes(prefix, groups):
+    return '\n'.join('    Shape { castShadows FALSE appearance PBRAppearance { %s } geometry Mesh { url [ "../protos/meshes/assembly/%s_%s.obj" ] } }' %
+                     (ASSEMBLY_APPEARANCE[g], prefix, g) for g in groups)
+
+body_shapes = assembly_shapes('body', ('shell', 'panel', 'seam', 'dark', 'lens', 'lenscoat', 'lamp', 'steel'))
+wheel_left = assembly_shapes('wheel_l', ('rubber', 'tread', 'panel', 'shell'))
+wheel_right = assembly_shapes('wheel_r', ('rubber', 'tread', 'panel', 'shell'))
 out.append('''DEF NOVA Robot {
   translation %s 0.002
   rotation 0 0 1 %.4f
@@ -306,24 +372,18 @@ out.append('''DEF NOVA Robot {
   supervisor TRUE
   controller "nova_controller"
   children [
-    Shape { castShadows FALSE appearance PBRAppearance { baseColor 0.86 0.89 0.88 roughness 0.4 metalness 0 } geometry Mesh { url [ "../protos/meshes/body.obj" ] } }
-    Shape { castShadows FALSE appearance PBRAppearance { baseColorMap ImageTexture { url [ "../protos/textures/nova_front_reference.png" ] filtering 4 } roughness 0.58 metalness 0 } geometry Mesh { url [ "../protos/meshes/front_reference.obj" ] } }
-    LED { name "headlights" color [ 1 0.88 0.6 ] children [ SpotLight { location 0.10 0 0.23 direction 1 0 -0.2 intensity 0.3 radius 2 attenuation 0 0 1 beamWidth 0.5 cutOffAngle 0.7 } ] }
+%s
+    LED { name "headlights" color [ 1 0.88 0.6 ] children [ SpotLight { location 0.07 0 0.23 direction 1 0 -0.2 intensity 0.3 radius 2 attenuation 0 0 1 beamWidth 0.5 cutOffAngle 0.7 } ] }
     HingeJoint {
       jointParameters HingeJointParameters { axis 0 1 0 anchor 0 0.115 0.05 }
       device [ RotationalMotor { name "left motor" maxVelocity 10 maxTorque 0.8 } PositionSensor { name "left encoder" } ]
       endPoint Solid {
         translation 0 0.115 0.05
         children [
-          DEF WHEEL_VIS Pose { rotation 1 0 0 1.570796 children [
-            Shape { appearance PBRAppearance { baseColor 0.025 0.03 0.03 roughness 0.85 metalness 0 } geometry DEF TIRE Cylinder { radius 0.05 height 0.03 subdivision 48 } }
-            Shape { castShadows FALSE appearance PBRAppearance { baseColor 0.037 0.042 0.042 roughness 0.92 metalness 0 } geometry Mesh { url [ "../protos/meshes/wheel_tread.obj" ] } }
-            Pose { translation 0 0 0.0155 children [ Shape { appearance PBRAppearance { baseColor 0.39 0.42 0.41 metalness 0.45 roughness 0.35 } geometry Cylinder { radius 0.023 height 0.002 subdivision 36 } } ] }
-            Pose { translation 0 0 -0.0155 children [ Shape { appearance PBRAppearance { baseColor 0.39 0.42 0.41 metalness 0.45 roughness 0.35 } geometry Cylinder { radius 0.023 height 0.002 subdivision 36 } } ] }
-          ] }
+%s
         ]
         name "left wheel" contactMaterial "wheel"
-        boundingObject Pose { rotation 1 0 0 1.570796 children [ USE TIRE ] }
+        boundingObject Pose { rotation 1 0 0 1.570796 children [ DEF TIRE Cylinder { radius 0.05 height 0.03 subdivision 48 } ] }
         physics Physics { density -1 mass 0.15 }
       }
     }
@@ -332,18 +392,23 @@ out.append('''DEF NOVA Robot {
       device [ RotationalMotor { name "right motor" maxVelocity 10 maxTorque 0.8 } PositionSensor { name "right encoder" } ]
       endPoint Solid {
         translation 0 -0.115 0.05
-        children [ USE WHEEL_VIS ]
+        children [
+%s
+        ]
         name "right wheel" contactMaterial "wheel"
         boundingObject Pose { rotation 1 0 0 1.570796 children [ USE TIRE ] }
         physics Physics { density -1 mass 0.15 }
       }
     }
-    DistanceSensor { translation 0.095 0 0.11 name "front distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
-    DistanceSensor { translation 0.09 0.06 0.11 rotation 0 0 1 0.45 name "left distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
-    DistanceSensor { translation 0.09 -0.06 0.11 rotation 0 0 1 -0.45 name "right distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
-    Camera { translation 0.095 0 0.292 name "front camera" width 320 height 240 fieldOfView 1.05 }
+    DistanceSensor { translation 0.069 0 0.11 name "front distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
+    DistanceSensor { translation 0.069 0.035 0.055 rotation 0 0 1 0.14 name "front low left" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
+    DistanceSensor { translation 0.069 -0.035 0.055 rotation 0 0 1 -0.14 name "front low right" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
+    DistanceSensor { translation 0.064 0.06 0.11 rotation 0 0 1 0.45 name "left distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
+    DistanceSensor { translation 0.064 -0.06 0.11 rotation 0 0 1 -0.45 name "right distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
+    DistanceSensor { translation -0.178 0 0.11 rotation 0 0 1 3.141593 name "rear distance" type "generic" lookupTable [ 0 0 0, 2 2 0 ] }
+    Camera { translation 0.052 0 0.293 name "front camera" width 320 height 240 fieldOfView 1.05 }
     Display {
-      translation 0.0985 0 0.2428
+      translation 0.065 0 0.243
       rotation 0.57735 0.57735 0.57735 2.0944
       name "face display"
       width 128
@@ -354,15 +419,15 @@ out.append('''DEF NOVA Robot {
     Gyro { translation 0 0 0.11 name "gyro" }
     Accelerometer { translation 0 0 0.11 name "accelerometer" }
     GPS { translation 0 0 0.11 name "ground truth gps" }
-    LightSensor { translation 0.095 -0.07 0.16 name "light sensor" lookupTable [ 0 0 0, 1000 1000 0 ] }
-    Pose { translation -0.085 0 0.018 children [ Shape { appearance PBRAppearance { baseColor 0.05 0.055 0.055 roughness 0.9 metalness 0 } geometry Sphere { radius 0.016 } } ] }
+    LightSensor { translation 0.065 -0.07 0.16 name "light sensor" lookupTable [ 0 0 0, 1000 1000 0 ] }
+    Pose { translation -0.145 0 0.018 children [ Shape { appearance PBRAppearance { baseColor 0.05 0.055 0.055 roughness 0.9 metalness 0 } geometry Sphere { radius 0.016 } } ] }
   ]
   boundingObject Group { children [
-    Pose { translation 0 0 0.17 children [ Box { size 0.17 0.19 0.27 } ] }
-    Pose { translation -0.085 0 0.018 children [ Sphere { radius 0.016 } ] }
+    Pose { translation -0.055 0 0.17 children [ Box { size 0.23 0.19 0.27 } ] }
+    Pose { translation -0.145 0 0.018 children [ Sphere { radius 0.016 } ] }
   ] }
   physics Physics { density -1 mass 2.2 centerOfMass [ -0.035 0 0.08 ] }
-}''' % (v3(L.START), L.START_YAW))
+}''' % (v3(L.START), L.START_YAW, body_shapes, wheel_left, wheel_right))
 
 target = ROOT / 'worlds' / 'NOVA_home.wbt'
 target.write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')

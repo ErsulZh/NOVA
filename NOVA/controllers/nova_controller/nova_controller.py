@@ -7,6 +7,7 @@ New: voice navigation to rooms, camera vision through Gemini ("what do you see?"
 screen, an automatic gas-leak response, and fridge recipes with a shopping list.
 """
 import csv
+import json
 import math
 import os
 import time
@@ -19,6 +20,11 @@ import nova_layout as L
 from nova_face import Face
 from nova_house import SmartHome
 from nova_kitchen import Kitchen
+from nova_motion import MotionLimiter, valid_distance
+from nova_clock import SimulationClock
+from nova_planner import GridPlanner
+from nova_recovery import Recovery
+from nova_resident import Resident, ACTIVITIES
 try:
     from nova_ai import png_from_bgra
 except Exception:  # the AI module is optional
@@ -29,10 +35,11 @@ left = robot.getDevice('left motor'); right = robot.getDevice('right motor')
 for m in (left, right):
     m.setPosition(float('inf')); m.setVelocity(0)
 encoders = [robot.getDevice('left encoder'), robot.getDevice('right encoder')]
-front = robot.getDevice('front distance'); left_sensor = robot.getDevice('left distance'); right_sensor = robot.getDevice('right distance')
+front = robot.getDevice('front distance'); left_sensor = robot.getDevice('left distance'); right_sensor = robot.getDevice('right distance'); rear_sensor = robot.getDevice('rear distance')
+low_sensors = [robot.getDevice('front low left'), robot.getDevice('front low right')]
 imu = robot.getDevice('imu'); gyro = robot.getDevice('gyro'); accel = robot.getDevice('accelerometer'); gps = robot.getDevice('ground truth gps')
 light_sensor = robot.getDevice('light sensor'); camera = robot.getDevice('front camera'); led = robot.getDevice('headlights')
-for d in encoders + [front, left_sensor, right_sensor, imu, gyro, accel, gps, light_sensor]:
+for d in encoders + low_sensors + [front, left_sensor, right_sensor, rear_sensor, imu, gyro, accel, gps, light_sensor]:
     d.enable(step)
 camera_on = not (test and os.environ.get('NOVA_TEST_HIDE_CAMERA') == '1')
 if camera_on:
@@ -43,8 +50,15 @@ try:
 except Exception:
     face = Face(None)
 keyboard = robot.getKeyboard(); keyboard.enable(step)
-self_node = robot.getSelf(); nodes = {name: robot.getFromDef(name) for name in ('OBSTACLE', 'PASSAGE_LEFT', 'PASSAGE_RIGHT', 'PERSON')}
+self_node = robot.getSelf(); nodes = {name: robot.getFromDef(name) for name in ('OBSTACLE', 'LOW_OBSTACLE', 'PASSAGE_LEFT', 'PASSAGE_RIGHT', 'PERSON')}
 house = SmartHome(robot)
+resident = Resident(robot)
+sim_clock = SimulationClock()
+recovery = Recovery()
+planner = GridPlanner(radius=.19)
+escape_route = []
+human_event = None
+human_min_distance = None
 kitchen = Kitchen()
 LOGS = Path(__file__).resolve().parents[2] / 'logs'
 
@@ -63,7 +77,7 @@ if not test or os.environ.get('NOVA_TEST_AI') == '1':
         from nova_ai import NovaAI
         ai = NovaAI()
         if dashboard: dashboard.set_mics(ai.microphones)
-        if ai.ready and not test and os.environ.get('NOVA_MIC_AUTOSTART', '1') == '1': ai.start_listening()
+        if ai.ready and not test and os.environ.get('NOVA_MIC_AUTOSTART', '0') == '1': ai.start_listening()
     except Exception as exc:
         print('NOVA: voice AI unavailable:', exc, flush=True)
 
@@ -72,10 +86,16 @@ turn_remaining = 0.0; turn_direction = 1; docking = False; dock_phase = 'route';
 nav_route = None; nav_target = None; nav_yaw = None; pending = []; look_question = ''
 gas_phase = None
 manual = (0., 0.); manual_until = 0.; last_time = 0.; last_state = None; last_ui = 0.; last_encoder = None
-odom_x = odom_y = odom_heading = 0.; path = [L.START]; actual_speed = 0.; view = 'robot'
+odom_x = odom_y = odom_heading = 0.; path = [L.START]; world_path = [L.START]; actual_speed = 0.; view = 'robot'
 stuck_ref = (L.START[0], L.START[1], 0.); last_room = None
 wheel_radius = .05; track = .23; last_trace = -1; test_scenario = os.environ.get('NOVA_TEST_SCENARIO', ''); record_file = None; record_writer = None; next_record = 0.
-PARK = {'OBSTACLE': (0., 0., -3.), 'PASSAGE_LEFT': (1., 0., -3.), 'PASSAGE_RIGHT': (2., 0., -3.), 'PERSON': (3., 0., -3.)}
+CHARGE_RATE = .5  # percent / simulation second; deliberately accelerated for demonstrations
+PARK = {'OBSTACLE': (0., 0., -3.), 'LOW_OBSTACLE': (4., 0., -3.), 'PASSAGE_LEFT': (1., 0., -3.), 'PASSAGE_RIGHT': (2., 0., -3.), 'PERSON': (3., 0., -3.)}
+motion_guard = MotionLimiter()
+try:
+    test_actions = sorted(json.loads(os.environ.get('NOVA_TEST_ACTIONS', '[]'))) if test else []
+except (ValueError, TypeError):
+    test_actions = []
 
 
 def log(message):
@@ -123,7 +143,7 @@ def toggle_recording():
     file_path = LOGS / ('NOVA_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f') + '.csv')
     try:
         record_file = file_path.open('w', encoding='utf-8-sig', newline='', buffering=1); record_writer = csv.writer(record_file, delimiter=';')
-        record_writer.writerow(['sim_time_s', 'scenario', 'state', 'battery_pct', 'gas_simulated_units', 'front_m', 'left_m', 'right_m',
+        record_writer.writerow(['sim_time_s', 'scenario', 'state', 'battery_pct', 'gas_simulated_units', 'front_m', 'left_m', 'right_m', 'rear_m',
                                 'left_encoder_rad', 'right_encoder_rad', 'encoder_speed_m_s', 'odom_x_m', 'odom_y_m', 'gps_x_m', 'gps_y_m',
                                 'roll_rad', 'pitch_rad', 'yaw_rad', 'sensor_fault'])
         next_record = 0.; log('Запись телеметрии: ' + file_path.name)
@@ -163,17 +183,24 @@ def cancel_nav():
 
 def setup_scenario(name):
     global scenario, mode, emergency, fault, battery, gas, turn_remaining, manual, manual_until, last_encoder, odom_x, odom_y, odom_heading
-    global path, last_state, docking, charging, tour_idx, stuck_ref, gas_phase
-    scenario = name; mode = 'manual'; emergency = False; fault = False; battery = 100.; gas = 25.; turn_remaining = 0.
+    global path, world_path, last_state, docking, charging, tour_idx, stuck_ref, gas_phase, escape_route
+    # Scenario changes must not silently release an active emergency stop.
+    scenario = name; mode = 'manual'; fault = False; battery = 100.; gas = 25.; turn_remaining = 0.
     manual = (0., 0.); manual_until = 0.; docking = False; charging = False; tour_idx = 0; gas_phase = None
     cancel_nav(); house.set_stove(False); led.set(1 if lights else 0)
     left.setVelocity(0); right.setVelocity(0)
+    motion_guard.reset()
+    recovery.reset(); escape_route = []
     sx, sy = L.START
     self_node.getField('translation').setSFVec3f([sx, sy, .002]); self_node.getField('rotation').setSFRotation([0., 0., 1., L.START_YAW]); self_node.resetPhysics()
     for key, position in PARK.items():
         place(key, position)
     if name == 'box':
         place('OBSTACLE', (sx + .9, sy, .18))
+    elif name == 'low_box':
+        place('LOW_OBSTACLE', (sx + .8, sy, .035))
+    elif name == 'rear_box':
+        place('OBSTACLE', (sx - .56, sy, .18))
     elif name == 'corridor':
         place('PASSAGE_LEFT', (sx + .95, sy + .39, .22)); place('PASSAGE_RIGHT', (sx + .95, sy - .39, .22))
     elif name == 'battery':
@@ -182,8 +209,8 @@ def setup_scenario(name):
         fault = True
     elif name == 'gas':
         gas = 180.; gas_phase = 'alarm'; house.set_stove(True)
-    last_encoder = None; odom_x = odom_y = odom_heading = 0.; path = [L.START]; last_state = None; stuck_ref = (sx, sy, robot.getTime())
-    labels = {'room': 'Дом · свободное исследование', 'box': 'Препятствие впереди', 'corridor': 'Узкий проход 60 см', 'person': 'Движущийся человек',
+    last_encoder = None; odom_x = odom_y = odom_heading = 0.; path = [L.START]; world_path = [L.START]; last_state = None; stuck_ref = (sx, sy, robot.getTime())
+    labels = {'room': 'Дом · свободное исследование', 'box': 'Препятствие впереди', 'low_box': 'Низкая коробка', 'rear_box': 'Препятствие сзади', 'corridor': 'Узкий проход 60 см', 'person': 'Движущийся человек',
               'battery': 'Низкий заряд — включите автопоездку, NOVA поедет на станцию', 'fault': 'Имитирован отказ переднего датчика',
               'gas': 'Учебная утечка газа на кухне: NOVA реагирует сама'}
     log('Сценарий: ' + labels.get(name, name))
@@ -197,15 +224,16 @@ def dock_route_from(x, y):
 
 
 def start_docking(reason):
-    global mode, docking, dock_phase, turn_remaining, dock_route
+    global mode, docking, dock_phase, turn_remaining, dock_route, escape_route
     cancel_nav(); mode = 'auto'; docking = True; dock_phase = 'route'; turn_remaining = 0.
+    recovery.reset(); escape_route = []
     x, y, _ = pose(); dock_route = dock_route_from(x, y)
     log(reason)
 
 
 def start_nav(target, then=None):
     """Drive to a named place; `then` are actions to run on arrival (e.g. look)."""
-    global mode, nav_route, nav_target, nav_yaw, pending, docking, turn_remaining, tour_idx
+    global mode, nav_route, nav_target, nav_yaw, pending, docking, turn_remaining, tour_idx, escape_route
     if target not in L.TARGETS:
         log('Не знаю, где это: ' + target); return False
     if emergency or fault or charging or (gas >= 100 and gas_phase != 'going'):
@@ -213,6 +241,7 @@ def start_nav(target, then=None):
         return False
     x, y, _ = pose()
     nav_route = L.route_to(x, y, target); nav_target = target; nav_yaw = L.TARGETS[target][2]
+    recovery.reset(); escape_route = []
     pending = list(then or []); mode = 'auto'; docking = False; turn_remaining = 0.
     log('Еду: ' + L.TARGET_NAMES[target]); return True
 
@@ -229,16 +258,36 @@ def do_look(question=''):
 
 def handle(action):
     """Commands from the keyboard, the control panel and the voice AI."""
-    global mode, emergency, manual, manual_until, turn_remaining, lights, docking, view, speed_scale
+    global mode, emergency, manual, manual_until, turn_remaining, lights, docking, view, speed_scale, escape_route
     if action.startswith('scenario:'):
         setup_scenario(action.split(':', 1)[1]); return
+    if action.startswith('human:'):
+        command = action.split(':', 1)[1]
+        if command == 'on': message = resident.add()
+        elif command == 'off':
+            message = resident.remove()
+            if view == 'human':
+                view = 'robot'; x, y, yaw = pose(); house.set_view('robot', (x, y), yaw)
+        elif command == 'daily': message = resident.daily()
+        else: message = resident.choose(command)
+        log(message); return
+    if action.startswith('simrate:'):
+        raw = action.split(':', 1)[1]
+        if raw not in ('1', '2', '4', '8', 'max'): return
+        rate = None if raw == 'max' else float(raw)
+        sim_clock.set(rate, robot.getTime())
+        robot.simulationSetMode(Supervisor.SIMULATION_MODE_REAL_TIME if rate == 1 else Supervisor.SIMULATION_MODE_FAST)
+        log('Время симуляции: ' + ('максимум' if rate is None else '%g×' % rate)); return
     if action.startswith('smart:'):
         message = house.toggle(action.split(':', 1)[1])
         if message: log(message)
         return
     if action.startswith('view:'):
-        view = action.split(':', 1)[1]; x, y, yaw = pose(); house.set_view(view, (x, y), yaw)
-        log('Камера: ' + {'robot': 'за роботом', 'face': 'лицо робота (спереди)', 'house': 'весь дом'}.get(view, view)); return
+        requested_view = action.split(':', 1)[1]
+        if requested_view == 'human' and not resident.enabled:
+            log('Сначала добавьте человека'); return
+        view = requested_view; x, y, yaw = pose(); house.set_view(view, (x, y), yaw, (resident.x, resident.y) if resident.enabled else None, resident.yaw)
+        log('Камера: ' + {'robot': 'за роботом', 'face': 'лицо робота (спереди)', 'house': 'весь дом', 'human': 'человек'}.get(view, view)); return
     if action in ('speed_up', 'speed_down'):
         action = 'speed:%.2f' % (speed_scale + (.2 if action == 'speed_up' else -.2))
         if dashboard and dashboard.alive: dashboard.set_speed(max(.4, min(1.4, float(action[6:]))))
@@ -262,11 +311,11 @@ def handle(action):
         if ai: ai.set_device(int(action.rsplit(':', 1)[1]))
         return
     if action == 'estop':
-        emergency = True; mode = 'manual'; docking = False; cancel_nav(); manual = (0., 0.); manual_until = 0.; log('Аварийная остановка')
+        emergency = True; mode = 'manual'; docking = False; cancel_nav(); manual = (0., 0.); manual_until = 0.; recovery.reset(); escape_route = []; log('Аварийная остановка')
     elif action == 'release':
         emergency = False; mode = 'manual'; manual = (0., 0.); manual_until = 0.; log('Остановка снята, моторы остаются выключенными')
     elif action == 'manual':
-        mode = 'manual'; docking = False; cancel_nav(); manual = (0., 0.); manual_until = 0.; log('Ручной режим')
+        mode = 'manual'; docking = False; cancel_nav(); manual = (0., 0.); manual_until = 0.; recovery.reset(); escape_route = []; log('Ручной режим')
     elif action in ('auto', 'go_dock'):
         if emergency: log('Сначала снимите аварийную остановку')
         elif fault: log('Авторежим недоступен: отказ датчика')
@@ -274,7 +323,7 @@ def handle(action):
         elif charging: log('Идёт зарядка, дождитесь 100 %')
         elif action == 'go_dock': start_docking('Еду на зарядную станцию')
         elif battery < 15: start_docking('Низкий заряд: еду на зарядную станцию')
-        else: cancel_nav(); mode = 'auto'; docking = False; turn_remaining = 0.; log('Автопоездка включена' + (' · обход дома' if scenario == 'room' else ''))
+        else: cancel_nav(); mode = 'auto'; docking = False; turn_remaining = 0.; recovery.reset(); escape_route = []; log('Автопоездка включена' + (' · обход дома' if scenario == 'room' else ''))
     elif action in ('lights', 'lights_on', 'lights_off'):
         lights = (not lights) if action == 'lights' else action == 'lights_on'
         led.set(1 if lights else 0); log('Фонари ' + ('включены' if lights else 'выключены'))
@@ -462,7 +511,7 @@ def gas_response(dt):
     if gas_phase in ('going', 'venting') and house.windows:
         gas = max(25., gas - dt * 3.5)               # ventilation through the open windows
     if gas_phase == 'venting' and gas < 100:
-        gas_phase = 'done'; log('Газ проветрен: концентрация в норме'); say('Газ проветрен. Опасности больше нет.')
+        gas_phase = 'done'; log('Учебный сигнал газа ниже порога: это имитация, не измерение'); say('Учебный сигнал газа уменьшился. Это только симуляция.')
         if face: face.happy(robot.getTime(), 3)
 
 
@@ -472,7 +521,7 @@ def gas_arrived():
     if shot: log('Фото места утечки сохранено: logs/' + shot[0].name)
     say('Я у плиты. Плита выключена, окна открыты, фото сохранено. Жду, пока помещение проветрится.')
     gas_phase = 'venting' if gas >= 100 else 'done'
-    if gas_phase == 'done': log('Газ проветрен: концентрация в норме')
+    if gas_phase == 'done': log('Учебный сигнал газа ниже порога: это имитация, не измерение')
 
 
 def arrived():
@@ -490,10 +539,17 @@ def arrived():
 
 
 if test_scenario:
-    setup_scenario(test_scenario); mode = 'auto' if test_scenario not in ('battery', 'fault', 'gas') or os.environ.get('NOVA_TEST_AUTO') == '1' else 'manual'
+    setup_scenario(test_scenario)
+    mode = 'manual' if os.environ.get('NOVA_TEST_HOLD') else ('auto' if test_scenario not in ('battery', 'fault', 'gas') or os.environ.get('NOVA_TEST_AUTO') == '1' else 'manual')
     if os.environ.get('NOVA_TEST_GOTO'):
         then = (['look'] if os.environ.get('NOVA_TEST_LOOK') == '1' else []) + [a for a in os.environ.get('NOVA_TEST_THEN', '').split(',') if a]
         start_nav(os.environ['NOVA_TEST_GOTO'], then or None)
+if test and os.environ.get('NOVA_TEST_HUMAN_POS'):
+    try:
+        hx, hy = (float(v) for v in os.environ['NOVA_TEST_HUMAN_POS'].split(','))
+        resident.choose('living'); resident.x, resident.y = hx, hy; resident.route = []; resident.phase = 'activity'
+    except (TypeError, ValueError):
+        print('NOVA: invalid NOVA_TEST_HUMAN_POS', flush=True)
 if test and os.environ.get('NOVA_TEST_VIEW'):
     handle('view:' + os.environ['NOVA_TEST_VIEW'])
 if test and os.environ.get('NOVA_TEST_RECORD') == '1':
@@ -502,11 +558,17 @@ log('Стрелки — движение; A — авто; M — ручной; D 
 
 while robot.step(step) != -1:
     now = robot.getTime(); dt = max(0., now - last_time); last_time = now
+    # Test-only: emulate a temporarily pinned robot without altering the world file.
+    if test and os.environ.get('NOVA_TEST_PIN_SECONDS') and .5 < now < float(os.environ['NOVA_TEST_PIN_SECONDS']):
+        self_node.getField('translation').setSFVec3f([L.START[0], L.START[1], .002])
+        self_node.getField('rotation').setSFRotation([0, 0, 1, L.START_YAW]); self_node.resetPhysics()
     if dashboard and dashboard.alive and time.monotonic() - last_ui > .07:
         dashboard.pump(); last_ui = time.monotonic()
     actions = []
     if dashboard:
         while dashboard.queue: actions.append(dashboard.queue.popleft())
+    while test_actions and now >= float(test_actions[0][0]):
+        actions.append(str(test_actions.pop(0)[1]))
     k = keyboard.getKey()
     while k != -1:
         if k in (ord('A'), ord('a')): actions.append('auto')
@@ -544,6 +606,9 @@ while robot.step(step) != -1:
     if dashboard and dashboard.alive and dashboard.held and not emergency and not fault and not charging and battery >= 15 and gas < 100:
         mapping = manual_speeds()
         mode = 'manual'; docking = False; cancel_nav(); manual = mapping[dashboard.held]; manual_until = now + .22
+    test_hold = os.environ.get('NOVA_TEST_HOLD', '') if test else ''
+    if test_hold in manual_speeds() and mode == 'manual' and not emergency and not fault and not charging:
+        manual = manual_speeds()[test_hold]; manual_until = now + .22
     if gas_phase in ('alarm', 'going', 'venting'):
         gas_response(dt)
     house.set_gas_cloud(max(0., min(1., (gas - 25.) / 155.)))
@@ -552,13 +617,34 @@ while robot.step(step) != -1:
     elif gas_phase == 'done':
         led.set(1 if lights else 0); gas_phase = None
     x, y, yaw = pose()
-    house.update(dt, (x, y))
+    if (x - world_path[-1][0]) ** 2 + (y - world_path[-1][1]) ** 2 > .0004:
+        world_path.append((x, y))
+        if len(world_path) > 1500: world_path = world_path[-1500:]
+    resident.update(dt, now, (x, y))
+    resident_xy = (resident.x, resident.y) if resident.enabled else None
+    if resident_xy:
+        d = math.hypot(x - resident.x, y - resident.y)
+        human_min_distance = d if human_min_distance is None else min(human_min_distance, d)
+        event = (resident.activity, resident.phase)
+        if event != human_event:
+            human_event = event
+            if resident.phase in ('activity', 'blocked'): log('Человек: ' + resident.status)
+    else:
+        human_event = None; human_min_distance = None
+    house.update(dt, (x, y), resident_xy)
     # Read real simulated Webots devices; the vacuum is lower than the sensors, so its known position is fused in.
-    f, l, r = front.getValue(), left_sensor.getValue(), right_sensor.getValue()
-    f = max(0., min(2., f)); l = max(0., min(2., l)); r = max(0., min(2., r))
-    f = min(f, house.vacuum_ahead(x, y, yaw))
+    readings = [front.getValue(), left_sensor.getValue(), right_sensor.getValue(), rear_sensor.getValue()] + [sensor.getValue() for sensor in low_sensors]
+    if test and os.environ.get('NOVA_TEST_INVALID_SENSOR') == '1' and now > .5:
+        readings[0] = float('nan')
+    if not all(valid_distance(value) for value in readings):
+        if not fault: log('Некорректные показания датчика расстояния: движение остановлено')
+        fault = True
+    f, l, r, rear, low_l, low_r = [max(0., min(2., value)) if valid_distance(value) else 0. for value in readings]
+    raw_front = f
+    f = min(f, low_l, low_r, house.vacuum_ahead(x, y, yaw), resident.distance_ahead(x, y, yaw))
     front_now = f
     house.face_view_step(dt, (x, y), yaw)
+    house.human_view_step(resident_xy, resident.yaw)
     reached = False
     if emergency: vl = vr = 0.; state = 'EMERGENCY'; message = 'Моторы выключены. Снимите остановку вручную.'
     elif fault: vl = vr = 0.; state = 'FAULT'; message = 'Имитирован отказ переднего датчика. Движение запрещено.'
@@ -566,8 +652,8 @@ while robot.step(step) != -1:
         vl, vr, message, reached = nav_step(dt, x, y, yaw, f, l, r); state = 'GAS'; message = 'Утечка газа: ' + message
     elif gas >= 100: vl = vr = 0.; state = 'GAS'; mode = 'manual'; message = 'Учебный сигнал газа: окна открыты, идёт проветривание.'
     elif charging:
-        vl = vr = 0.; state = 'CHARGING'; message = 'Зарядка на станции: %.0f %%' % battery
-        battery = min(100., battery + dt * 10.)
+        vl = vr = 0.; state = 'CHARGING'; message = 'Ускоренная имитация зарядки: %.0f %%' % battery
+        battery = min(100., battery + dt * CHARGE_RATE)
         if battery >= 100.: charging = False; log('Зарядка завершена (100 %)')
     elif mode == 'auto' and (docking or battery < 15):
         if not docking: start_docking('Низкий заряд: возвращаюсь на станцию')
@@ -593,12 +679,39 @@ while robot.step(step) != -1:
     if reached:
         vl = vr = 0.; arrived()
     vl = max(-9.5, min(9.5, vl)); vr = max(-9.5, min(9.5, vr))
-    # Stuck detection for the autonomous modes (e.g. wedged against a chair leg).
-    if (state in ('TOUR', 'AUTO', 'GOTO', 'GAS') or (state == 'DOCKING' and dock_phase == 'route')) and turn_remaining <= 0 and (vl + vr) / 2 > 1.0:
-        if math.hypot(x - stuck_ref[0], y - stuck_ref[1]) > .04: stuck_ref = (x, y, now)
-        elif now - stuck_ref[2] > 1.5: turn_direction = 1 if l > r else -1; turn_remaining = .9; stuck_ref = (x, y, now); log('Застрял: отъезжаю назад')
-    else:
-        stuck_ref = (x, y, now)
+    # If there is no progress for several seconds, reverse/turn and try a
+    # collision-inflated grid route to the active waypoint. Stop after retries.
+    active = mode == 'auto' and (state in ('TOUR', 'AUTO', 'GOTO', 'GAS', 'AVOIDING') or (state == 'DOCKING' and dock_phase == 'route'))
+    goal = (nav_route[0] if nav_route else L.TOUR[tour_idx] if scenario == 'room' and state == 'TOUR'
+            else dock_route[0] if docking and dock_phase == 'route' and dock_route else None)
+    if active and not reached:
+        if escape_route and recovery.phase == 'idle':
+            target = escape_route[0]
+            if math.hypot(target[0] - x, target[1] - y) < .16:
+                escape_route.pop(0)
+            if escape_route:
+                vl, vr, _ = steer(escape_route[0], x, y, yaw, l, r)
+                if f < .25 and (vl + vr) > 0: vl, vr = avoid(dt, l, r)
+                message = 'Объезжаю препятствие по новой траектории'
+        saved_phase = recovery.phase
+        recovery_cmd = recovery.update(now, x, y, vl, vr, f, l, r, rear, goal)
+        if recovery.replan and goal:
+            extra = [(resident.x, resident.y, .24)] if resident.enabled else []
+            escape_route = planner.plan((x, y), goal, extra)
+            log('Новый путь вокруг препятствия построен' if escape_route else 'Путь вокруг препятствия не найден')
+        if recovery_cmd:
+            vl, vr, message = recovery_cmd; state = 'RECOVERY'
+            if saved_phase == 'idle' and recovery.phase != 'idle': log(message)
+    elif state not in ('RECOVERY',):
+        recovery.reset(); escape_route = []
+    hard_stop = state in ('EMERGENCY', 'FAULT', 'LOW', 'CHARGING') or reached or (state == 'GAS' and gas_phase != 'going')
+    hard_stop = hard_stop or (state == 'MANUAL' and now >= manual_until)
+    vl, vr, limit = motion_guard.step(vl, vr, dt, f, rear, stop=hard_stop,
+                                      docking_reverse=state == 'DOCKING' and dock_phase == 'reverse')
+    if limit == 'front': message = 'Снижаю скорость: препятствие впереди.'
+    elif limit == 'rear': message = 'Снижаю скорость: препятствие сзади.'
+    if state == 'MANUAL' and limit in ('front', 'rear') and abs(vl + vr) < .025:
+        state = 'BLOCKED'
     left.setVelocity(vl); right.setVelocity(vr)
     battery = max(0., battery - dt * (abs(vl) + abs(vr)) * .001)
     # Face on the screen
@@ -619,7 +732,7 @@ while robot.step(step) != -1:
     if record_writer and now >= next_record:
         try:
             position = gps.getValues(); attitude = imu.getRollPitchYaw()
-            record_writer.writerow([round(now, 3), scenario, state, round(battery, 2), round(gas, 1), round(f, 3), round(l, 3), round(r, 3), round(values[0], 3), round(values[1], 3),
+            record_writer.writerow([round(now, 3), scenario, state, round(battery, 2), round(gas, 1), round(f, 3), round(l, 3), round(r, 3), round(rear, 3), round(values[0], 3), round(values[1], 3),
                                     round(actual_speed, 3), round(odom_x, 3), round(odom_y, 3), round(position[0], 3), round(position[1], 3), *[round(v, 4) for v in attitude], int(fault)])
             next_record = now + .2
         except (OSError, ValueError) as exc:
@@ -627,38 +740,62 @@ while robot.step(step) != -1:
     if state != last_state:
         last_state = state
         log({'AUTO': 'Автопоездка', 'TOUR': 'Обход дома', 'GOTO': 'Еду к цели', 'AVOIDING': 'Препятствие: выбираю направление обхода',
-             'MANUAL': 'Готов к ручному управлению', 'BLOCKED': 'Препятствие: движение вперёд остановлено', 'LOW': 'Низкий заряд: моторы остановлены',
+             'MANUAL': 'Готов к ручному управлению', 'BLOCKED': 'Препятствие: движение остановлено', 'LOW': 'Низкий заряд: моторы остановлены',
              'DOCKING': 'Еду на зарядную станцию', 'CHARGING': 'Зарядка', 'GAS': 'Учебный сигнал газа', 'FAULT': 'Отказ датчика: моторы остановлены',
-             'EMERGENCY': 'Аварийная остановка'}[state])
+             'EMERGENCY': 'Аварийная остановка', 'RECOVERY': 'Восстановление движения'}[state])
     if dashboard and dashboard.alive and now % 0.2 < step / 1000:
         roll, pitch, gyaw = imu.getRollPitchYaw(); position = gps.getValues(); lux = light_sensor.getValue()
         names = {'AUTO': 'АВТОПОЕЗДКА', 'TOUR': 'ОБХОД ДОМА', 'GOTO': 'ЕДУ К ЦЕЛИ', 'AVOIDING': 'ОБХОД ПРЕПЯТСТВИЯ', 'MANUAL': 'РУЧНОЙ РЕЖИМ',
                  'BLOCKED': 'ПРЕПЯТСТВИЕ', 'LOW': 'НИЗКИЙ ЗАРЯД', 'DOCKING': 'ВОЗВРАТ НА СТАНЦИЮ', 'CHARGING': 'ЗАРЯДКА', 'GAS': 'УТЕЧКА ГАЗА · ИМИТАЦИЯ',
-                 'FAULT': 'ОТКАЗ ДАТЧИКА', 'EMERGENCY': 'АВАРИЙНАЯ ОСТАНОВКА'}
-        dash = {'status': names[state], 'message': message, 'front': 'ОТКАЗ' if fault else '%.2f м' % f, 'left': '%.2f м' % l, 'right': '%.2f м' % r,
+                 'FAULT': 'ОТКАЗ ДАТЧИКА', 'EMERGENCY': 'АВАРИЙНАЯ ОСТАНОВКА', 'RECOVERY': 'ПОИСК ВЫХОДА'}
+        shown_human = resident_xy
+        if shown_human is None and scenario == 'person' and nodes.get('PERSON'):
+            p = nodes['PERSON'].getPosition(); shown_human = (p[0], p[1])
+        requested = 'максимум' if sim_clock.rate is None else '%g×' % sim_clock.rate
+        dash = {'status': names[state], 'message': message, 'front': 'ОТКАЗ' if fault else '%.2f м' % f, 'left': '%.2f м' % l, 'right': '%.2f м' % r, 'rear': '%.2f м' % rear,
                 'front_m': f, 'speed': '%+.2f м/с' % actual_speed, 'battery': '%.1f %%' % battery, 'battery_pct': battery,
                 'imu': '%.1f° / %.1f° / %.1f°' % tuple(math.degrees(a) for a in (roll, pitch, gyaw)), 'enc': '%.1f / %.1f рад' % tuple(values),
                 'odom': '%.2f, %.2f м' % (odom_x, odom_y), 'gps': '%.2f, %.2f м' % (position[0], position[1]), 'room': L.ROOM_NAMES[L.room_of(x, y)],
-                'light': '%.0f усл. ед.' % lux, 'gas': '%.0f усл. ед.' % gas, 'camera': '320 × 240 · Webots', 'path': path, 'pose': (x, y, yaw),
-                'route': list(nav_route or (dock_route if docking and dock_phase == 'route' else None) or []), 'vacuum': (house.vac['x'], house.vac['y']) if house.vac else None, 'recording': bool(record_file),
+                'light': '%.0f усл. ед.' % lux, 'gas': '%.0f усл. ед.' % gas, 'camera': '320 × 240 · Webots', 'path': world_path, 'odom_path': path, 'pose': (x, y, yaw),
+                'route': list(escape_route or nav_route or (dock_route if docking and dock_phase == 'route' else None) or []), 'vacuum': (house.vac['x'], house.vac['y']) if house.vac else None, 'human': shown_human,
+                'human_status': resident.status, 'sim_rate_text': 'Задано: %s; фактически: %.1f× (зависит от компьютера)' % (requested, sim_clock.actual), 'recording': bool(record_file),
                 'smart': house.state(), 'ai_ready': bool(ai and ai.ready), 'ai_listening': bool(ai and ai.listening), 'ai_level': ai.level if ai else 0.,
                 'fridge': kitchen.fridge, 'shopping': kitchen.shopping, 'recipe': kitchen.recipe}
         dashboard.update(dash)
     if test and int(now // 5) > last_trace:
         last_trace = int(now // 5); pos = self_node.getPosition(); rot = self_node.getOrientation()
-        print('TRACE t=%.1f pos=(%.3f,%.3f,%.3f) tilt=%.3f front=%.3f state=%s gas=%.0f' % (now, *pos, rot[6], f, state, gas), flush=True)
+        print('TRACE t=%.1f pos=(%.3f,%.3f,%.3f) tilt=%.3f front=%.3f raw=%.3f low=(%.3f,%.3f) rear=%.3f wheels=(%.3f,%.3f) state=%s gas=%.0f human=%s' % (now, *pos, rot[6], f, raw_front, low_l, low_r, rear, vl, vr, state, gas, resident.phase), flush=True)
     if test and os.environ.get('NOVA_TEST_FACEVIEW') and house and house.view and now > float(os.environ.get('NOVA_TEST_TIME', '7')) - 1:
         pos = self_node.getPosition(); rot = self_node.getOrientation(); yaw = math.atan2(rot[3], rot[0])
         eye = (pos[0] + 0.55 * math.cos(yaw), pos[1] + 0.55 * math.sin(yaw), 0.32)   # in front of NOVA, looking at its face
         house.view.getField('follow').setSFString('')
         house.view.getField('position').setSFVec3f(list(eye))
         house.view.getField('orientation').setSFRotation(L.look_at(eye, (pos[0], pos[1], 0.24)))
+    if test and os.environ.get('NOVA_TEST_HUMAN_VIEW') and resident.enabled and house.view and now > float(os.environ.get('NOVA_TEST_TIME', '7')) - 1:
+        if not house.human_view: house.set_view('human', (x, y), yaw, resident_xy, resident.yaw)
+        house.human_view_step(resident_xy, resident.yaw)
     if test and now > float(os.environ.get('NOVA_TEST_TIME', '7')) and not (ai and (ai.busy or ai.results)):
-        print('NOVA_TEST scenario=%s position=%s encoders=%s front=%.3f state=%s battery=%.1f gas=%.0f' % (scenario, self_node.getPosition(), values, f, state, battery, gas), flush=True)
+        result_path = os.environ.get('NOVA_TEST_RESULT_PATH')
+        if result_path:
+            result = {'scenario': scenario, 'position': list(self_node.getPosition()), 'encoders': values,
+                      'front': f, 'rear': rear, 'wheels': [vl, vr], 'state': state, 'battery': battery,
+                      'gas': gas, 'time': now, 'human_enabled': resident.enabled, 'human_activity': resident.activity,
+                      'human_phase': resident.phase, 'human_position': [resident.x, resident.y], 'human_sit': resident.sit,
+                      'human_min_distance': human_min_distance,
+                      'clock_requested': sim_clock.rate, 'clock_actual': sim_clock.actual,
+                      'map_path_last': world_path[-1], 'odom_path_last': path[-1], 'room': L.room_of(x, y),
+                      'recovery_phase': recovery.phase, 'recovery_attempts': recovery.attempts}
+            Path(result_path).write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+        if resident.enabled:
+            print('NOVA_HUMAN activity=%s phase=%s position=(%.3f,%.3f) sit=%.2f status=%s' % (resident.activity, resident.phase, resident.x, resident.y, resident.sit, resident.status), flush=True)
+        print('NOVA_TEST scenario=%s position=%s encoders=%s front=%.3f rear=%.3f wheels=(%.3f,%.3f) state=%s battery=%.1f gas=%.0f' % (scenario, self_node.getPosition(), values, f, rear, vl, vr, state, battery, gas), flush=True)
         image = os.environ.get('NOVA_TEST_IMAGE')
         if image: robot.exportImage(image, 100)
         if record_file: record_file.close()
         if dashboard and dashboard.alive: dashboard.close()
+        time.sleep(.1)  # allow Webots to drain the controller's final test output
         robot.simulationQuit(0)
+        break
+    sim_clock.tick(now)
 if record_file: record_file.close()
 if ai: ai.close()
