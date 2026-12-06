@@ -1,0 +1,23 @@
+﻿__pycache__/
+*.py[cod]
+*.blend1
+*.blend2
+*.wbproj
+*.wbt~
+logs/
+# Personal Gemini API key for the voice assistant: never commit it.
+gemini_key.txt
+# Fridge contents and shopping list of this computer.
+kitchen.json
+.DS_Store
+Thumbs.db
+
+# Webots uses Wavefront geometry; these .obj files are model assets, not compiler output.
+!protos/meshes/*.obj
+
+# Unused temporary exports from earlier model revisions.
+protos/meshes/dark.obj
+protos/meshes/glass.obj
+protos/meshes/light.obj
+protos/meshes/metal.obj
+protos/meshes/seam.obj

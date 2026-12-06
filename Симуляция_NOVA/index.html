@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NOVA — 3D симуляция</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="vendor/three.min.js"></script>
+  <script defer src="nova-model.js"></script>
+  <script defer src="config.js"></script>
+  <script defer src="sim.js"></script>
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div><div class="eyebrow">NOVA / ПЕРВЫЙ ПРОТОТИП</div><h1>Дом глазами робота</h1><p>Интерактивная 3D-симуляция движения и обнаружения препятствий</p></div>
+      <div class="status"><span class="pulse"></span><span id="top-status">Готов к движению</span></div>
+    </header>
+    <section class="content">
+      <div class="viewport-wrap">
+        <div id="scene" aria-label="Трёхмерная сцена с роботом и препятствиями"></div>
+        <div class="scene-label"><span class="dot"></span> 1-ЭТАЖНЫЙ ДОМ <small>· 2 комнаты, кухня, ванна, туалет</small></div>
+        <div class="camera-controls"><button id="focus">◎ К роботу</button><button id="overview">▦ Вся комната</button></div>
+        <div class="scene-tip">Потяните мышью, чтобы повернуть камеру · Колесо — масштаб</div>
+        <div id="error" class="error" hidden></div>
+      </div>
+      <aside class="panel">
+        <section class="block intro"><div class="block-heading"><span>УПРАВЛЕНИЕ</span><span class="tag" id="mode-tag">РУЧНОЙ</span></div><h2>Куда отправимся?</h2><p>Удерживайте стрелки или используйте клавиши WASD.</p>
+          <div class="dpad" aria-label="Кнопки управления движением">
+            <button class="drive up" data-key="forward" aria-label="Вперёд">▲</button>
+            <button class="drive left" data-key="left" aria-label="Влево">◀</button>
+            <button class="drive down" data-key="back" aria-label="Назад">▼</button>
+            <button class="drive right" data-key="right" aria-label="Вправо">▶</button>
+          </div>
+          <div class="mode-row"><button id="auto" class="action">▶ Автопоездка</button><button id="reset" class="secondary" title="Вернуть робота в начальное положение">↺</button></div>
+          <button id="stop" class="stop">■ &nbsp; Аварийная остановка</button>
+        </section>
+        <section class="block scenarios"><div class="block-heading"><span>УЧЕБНЫЕ СЦЕНАРИИ</span></div><p>Выберите ситуацию для проверки поведения.</p><div class="scenario-grid"><button data-scenario="room" class="selected">Комната</button><button data-scenario="obstacle">Препятствие</button><button data-scenario="narrow">Узкий проход</button><button data-scenario="low">Низкий заряд</button></div></section>
+        <section class="block"><div class="block-heading"><span>УМНЫЙ ДОМ</span><span class="tag" id="smart-tag">АКТИВЕН</span></div><div class="scenario-grid"><button id="sm-ac" class="selected">❄ Кондиционер</button><button id="sm-doors" class="selected">🚪 Двери: откр.</button><button id="sm-curtains" class="selected">🪟 Шторы: откр.</button><button id="sm-windows">🪟 Окна: закр.</button><button id="sm-vac">🤖 Пылесос: выкл.</button></div></section>
+        <section class="block"><div class="block-heading"><span>ГОЛОСОВОЙ ИИ (NOVA)</span><span class="tag" id="ai-tag">ВЫКЛ</span></div>
+          <div class="mode-row"><button id="ai-mic" class="action">🎤 Включить микрофон</button><button id="ai-lang" class="secondary" title="Язык распознавания">RU</button></div>
+          <div style="display:flex;gap:6px;margin-top:8px"><input id="ai-text" type="text" placeholder="Скажите «Нова...» или напишите" style="flex:1;padding:6px 8px;border:1px solid #d5ddd6;border-radius:8px;font-size:12px"><button id="ai-send" class="secondary" style="padding:6px 10px">➤</button></div>
+          <div id="ai-reply" class="detail" style="margin-top:8px;min-height:20px;color:#1f2e24">Скажите «Нова» и команду или вопрос.</div>
+        </section>
+        <section class="block"><div class="block-heading"><span>СОСТОЯНИЕ NOVA</span><span class="live">● LIVE</span></div>
+          <div class="metric"><div><span class="metric-label">Расстояние впереди</span><strong id="distance">—</strong></div><div class="metric-icon">⌁</div></div>
+          <div class="bar"><div id="distance-bar"></div></div><div class="detail" id="sensor-detail">Виртуальный датчик препятствий</div>
+          <div class="metric small"><div><span class="metric-label">Заряд батареи</span><strong id="battery">100%</strong></div><span id="speed" class="speed">0.00 м/с</span></div>
+          <div class="bar battery-bar"><div id="battery-bar"></div></div>
+        </section>
+        <section class="block events"><div class="block-heading"><span>ЖУРНАЛ РЕШЕНИЙ</span><button id="clear-log" class="plain">Очистить</button></div><div id="log" aria-live="polite"></div></section>
+        <div class="note">Модель и датчики упрощены. Симуляция показывает заложенную логику, не подтверждает поведение реального робота.</div>
+      </aside>
+    </section>
+  </main>
+</body>
+</html>

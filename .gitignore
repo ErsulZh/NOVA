@@ -1,19 +1,13 @@
+# Secrets: never commit API keys
+NOVA/gemini_key.txt
+Симуляция_NOVA/config.js
+
+# Local data of this computer
+NOVA/kitchen.json
+NOVA/logs/
+
+# Python / editors / OS
 __pycache__/
 *.py[cod]
-*.blend1
-*.blend2
-*.wbproj
-*.wbt~
-logs/
 .DS_Store
 Thumbs.db
-
-# Webots uses Wavefront geometry; these .obj files are model assets, not compiler output.
-!protos/meshes/*.obj
-
-# Unused temporary exports from earlier model revisions.
-protos/meshes/dark.obj
-protos/meshes/glass.obj
-protos/meshes/light.obj
-protos/meshes/metal.obj
-protos/meshes/seam.obj
