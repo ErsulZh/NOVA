@@ -28,6 +28,7 @@ from nova_resident import Resident, ACTIVITIES, SOFA_SEAT
 from nova_journal import classify, JournalFile
 from nova_odometry import PoseEstimate
 from nova_localize import MapMatcher
+from nova_detect import PersonDetector
 try:
     from nova_ai import png_from_bgra
 except Exception:  # the AI module is optional
@@ -425,6 +426,13 @@ def handle(action):
             log('Ручное движение запрещено: ' + ('аварийная остановка' if emergency else 'отказ датчика' if fault else 'идёт зарядка' if charging
                                                  else 'низкий заряд' if battery < 15 else 'сигнал газа'))
         return
+    if action in ('detect:on', 'detect:off'):
+        global detector, detect_live, detect_text, detect_seen
+        if action == 'detect:on' and not camera_on: log('Обнаружение камерой недоступно: камера выключена'); return
+        if detector is None: detector = PersonDetector()
+        if not detector.ready: log('Обнаружение камерой недоступно: нет OpenCV'); return
+        detect_live = action == 'detect:on'; detect_seen = False; detect_text = 'включено' if detect_live else 'выключено'
+        log('Обнаружение человека камерой (OpenCV HOG, исследование): ' + ('включено' if detect_live else 'выключено')); return
     if action.startswith('human:'):
         command = action.split(':', 1)[1]
         if command == 'on': message = resident.add()
@@ -433,6 +441,15 @@ def handle(action):
             if view == 'human':
                 view = 'robot'; x, y, yaw = pose(); house.set_view('robot', (x, y), yaw)
         elif command == 'daily': message = resident.daily()
+        elif command.startswith('day:'):              # human:day:bed,bath,cook[@0.5]  own sequence, duration scale
+            seq, _, scale = command[4:].partition('@')
+            try: message = resident.daily([k for k in seq.split(',') if k], float(scale) if scale else None)
+            except ValueError: message = 'Неверный масштаб длительности'
+        elif command in ('day_pause', 'day_resume'): message = resident.pause_day(command == 'day_pause')
+        elif command.startswith('speed:'):
+            try: message = resident.set_speed(float(command[6:]))
+            except ValueError: message = 'Неверная скорость человека'
+        elif command in ('surprises:on', 'surprises:off'): message = resident.set_surprises(command.endswith('on'))
         else: message = resident.choose(command)
         log(message); return
     if action.startswith('simrate:'):
@@ -534,6 +551,7 @@ detour_until = 0.
 CRUISE = 6.5
 speed_scale = 1.0
 front_now = 2.0; rear_now = 2.0; unwedge = None
+person_gap = 9.; person_slow = False   # gap between NOVA and the person (training mode: the simulator's coordinates)
 wait_since = None          # when NOVA stopped in front of something that may move away
 WAIT_OBSTACLE = 2.0        # s to wait for an unknown obstacle before going around it
 WAIT_PERSON = 6.0          # s to wait for the person to step aside before planning around them
@@ -574,10 +592,10 @@ def blocked_wait(f, x, y, yaw, near_goal, spinning, goal=None):
     be picked up. Returns wheel speeds and a message while waiting, None to go on (avoid / replan as before)."""
     global wait_since, escape_route
     now = robot.getTime()
-    if f > .45 or near_goal or spinning:
+    person = resident.enabled and resident.distance_ahead(x, y, yaw) <= f + .02
+    if f > .45 or (near_goal and not person) or spinning:     # a person is waited for even right at the goal
         wait_since = None; return None
     if f >= .3: return None
-    person = resident.enabled and resident.distance_ahead(x, y, yaw) <= f + .02
     sx, sy = x + .069 * math.cos(yaw), y + .069 * math.sin(yaw)
     if not person and L.ray_hit(sx, sy, yaw, rects=L.COLLIDERS + L.DOOR_LEAVES) <= f + .08:
         return None                                   # it is a wall or furniture of the map: nothing to wait for
@@ -638,6 +656,7 @@ def steer(target, x, y, yaw, l, r):
     fwd = cruise if abs(diff) < .25 else min(cruise, 3.) if abs(diff) < .8 else 0.
     if dist < .5: fwd = min(fwd, 1.5 + dist * 5.)          # slow down before a waypoint
     if front_now < .7: fwd = min(fwd, 1.5 + front_now * 4.)  # and in front of obstacles
+    if person_gap < 1.: fwd = min(fwd, 1.5 + max(0., person_gap - .25) * 6.)   # near the person (simulator coordinates)
     if fwd == 0. or unwedge:
         move = unwedge_step(x, y, yaw)
         if move: return move[0], move[1], dist             # first get away from the wall, then turn
@@ -826,6 +845,10 @@ if test and os.environ.get('NOVA_TEST_SWEEP') and os.environ.get('NOVA_TEST_SWEE
     sweep = {'robot': spec['robot'], 'wait': 0, 'queue': [[name, px, py] for name, pts in spec['objects'].items() for px, py in pts]}
 trips = json.loads(os.environ.get('NOVA_TEST_TRIPS', '[]')) if test and os.environ.get('NOVA_TEST_TRIP_LOG') else []
 trip_index = 0; TRIP_TIMEOUT = float(os.environ.get('NOVA_TEST_TRIP_TIMEOUT', '90'))
+# Camera person detection (Stage 6 study): live on the 'detect:on' command, or a test grid of person placements.
+detector = None; detect_live = False; next_detect = 0.; detect_text = 'выключено'; detect_seen = False
+detect_spec = json.loads(os.environ['NOVA_TEST_DETECT']) if test and os.environ.get('NOVA_TEST_DETECT_LOG') else None
+detect_index = 0; detect_t0 = None
 if trips:
     try: self_node.enableContactPointsTracking(step, True)
     except AttributeError: pass
@@ -910,6 +933,11 @@ while robot.step(step) != -1:
         if len(world_path) > 1500: world_path = world_path[-1500:]
     resident.update(dt, now, (gx, gy))
     resident_xy = (resident.x, resident.y) if resident.enabled else None
+    if resident.note: log('Человек: ' + resident.note); resident.note = None
+    person_gap = math.hypot(gx - resident.x, gy - resident.y) - .43 if resident.enabled and resident.phase != 'hidden' else 9.
+    if (person_gap < .9) != person_slow:
+        person_slow = person_gap < .9
+        if person_slow and mode == 'auto': log('Рядом человек: снижаю скорость (учебный режим, координаты человека из симулятора)')
     if resident_xy:
         d = math.hypot(gx - resident.x, gy - resident.y)
         human_min_distance = d if human_min_distance is None else min(human_min_distance, d)
@@ -1094,7 +1122,7 @@ while robot.step(step) != -1:
                 'odom_err': '%.2f м (энкодеры) · %.2f м / %.1f° (+IMU) · %.2f м (+карта)' % (est_enc.error(gx, gy, gyaw)[0], est_err, math.degrees(est_yaw_err), est_map.error(gx, gy, gyaw)[0]), 'map_path': map_path,
                 'est_path': est_path, 'doors': house.door_states(), 'vac_dock': L.VAC_DOCK, 'known': [(kx, ky, kr) for kx, ky, kr, _ in known_obstacles],
                 'goal': (nav_route[-1] if nav_route else L.DOCK if docking else None),
-                'human_status': resident.status, 'sim_rate_text': 'Задано: %s; фактически: %.1f× (зависит от компьютера)' % (requested, sim_clock.actual), 'recording': bool(record_file),
+                'human_status': resident.status + (' · NOVA знает его координаты из симулятора (учебный режим)' if resident.enabled else ''), 'detect': detect_text, 'sim_rate_text': 'Задано: %s; фактически: %.1f× (зависит от компьютера)' % (requested, sim_clock.actual), 'recording': bool(record_file),
                 'smart': house.state(), 'ai_ready': bool(ai and ai.ready), 'ai_listening': bool(ai and ai.listening), 'ai_level': ai.level if ai else 0.,
                 'fridge': kitchen.fridge, 'shopping': kitchen.shopping, 'recipe': kitchen.recipe}
         dashboard.update(dash)
@@ -1218,6 +1246,40 @@ while robot.step(step) != -1:
                 'vacuum': [house.vac['x'], house.vac['y']] if house.vac else None, 'path': world_path,
                 'view': {'eye': SNAP_EYE, 'fov': SNAP_FOV}}, ensure_ascii=False), encoding='utf-8')
             snap_index += 1; snap_t0 = None
+    if detect_live and camera_on and now >= next_detect:
+        next_detect = now + .5; raw_img = camera.getImage()
+        boxes = detector.detect_bgra(raw_img, camera.getWidth(), camera.getHeight()) if raw_img else []
+        detect_text = ('человек: %d (уверенность %.2f, направление %+.0f°)' % (len(boxes), boxes[0][4], math.degrees(detector.bearing(boxes[0], camera.getWidth())))) if boxes else 'человек не найден'
+        if bool(boxes) != detect_seen:
+            detect_seen = bool(boxes); log('Камера: ' + ('вижу человека — ' + detect_text if boxes else 'человек пропал из кадра'))
+    if detect_spec and detect_index < len(detect_spec['cases']):
+        # Test-only: put NOVA and the person at known places, then run the detector on the camera frame.
+        case = detect_spec['cases'][detect_index]; rx, ry, ryaw = detect_spec['robot']; ryaw = case.get('robot_yaw', ryaw)
+        if detect_t0 is None:
+            self_node.getField('translation').setSFVec3f([rx, ry, .002]); self_node.getField('rotation').setSFRotation([0, 0, 1, ryaw]); self_node.resetPhysics()
+            cancel_nav(); mode = 'manual'; manual = (0., 0.); detect_t0 = now
+            if case['person']:
+                if not resident.enabled: resident.add()
+                resident.x, resident.y, resident.yaw = case['person']; resident.route = []; resident.phase = 'blocked'; resident.sit = 0.
+            elif resident.enabled: resident.remove()
+            if detector is None: detector = PersonDetector()
+        elif now - detect_t0 > .8:
+            raw_img = camera.getImage(); w_img, h_img = camera.getWidth(), camera.getHeight()
+            boxes = detector.detect_bgra(raw_img, w_img, h_img)
+            expect = wrap(math.atan2(case['person'][1] - ry, case['person'][0] - rx) - ryaw) if case['person'] else None
+            near = [b for b in boxes if expect is not None and abs(detector.bearing(b, w_img) - expect) < math.radians(10)]
+            name = os.path.join(os.environ['NOVA_TEST_DETECT_DIR'], 'detect_%02d.png' % detect_index)
+            if detector.ready:
+                import cv2; import numpy as np
+                img = np.frombuffer(raw_img, np.uint8).reshape(h_img, w_img, 4)[:, :, :3].copy()
+                for b in boxes: cv2.rectangle(img, (int(b[0]), int(b[1])), (int(b[0] + b[2]), int(b[1] + b[3])), (0, 200, 0) if b in near else (0, 0, 255), 1)
+                cv2.imwrite(name, img)
+            out = dict(case, boxes=[[round(v, 2) for v in b] for b in boxes], found=bool(near), ready=detector.ready,
+                       bearing_deg=round(math.degrees(detector.bearing(near[0], w_img)), 1) if near else None,
+                       bearing_err_deg=round(math.degrees(detector.bearing(near[0], w_img) - expect), 1) if near else None, image=name)
+            with open(os.environ['NOVA_TEST_DETECT_LOG'], 'a', encoding='utf-8') as fh: fh.write(json.dumps(out, ensure_ascii=False) + '\n')
+            detect_index += 1; detect_t0 = None
+            if detect_index >= len(detect_spec['cases']): os.environ['NOVA_TEST_TIME'] = '0'
     if test and now > float(os.environ.get('NOVA_TEST_TIME', '7')) and not (ai and (ai.busy or ai.results)):
         result_path = os.environ.get('NOVA_TEST_RESULT_PATH')
         if result_path:

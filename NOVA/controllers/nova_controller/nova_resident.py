@@ -1,5 +1,6 @@
 """Scripted resident for the virtual house; gestures are illustrative animations."""
 import math
+import random
 
 from nova_planner import GridPlanner
 
@@ -23,7 +24,11 @@ ACTIVITIES = {
     'bathtub': ('Проверяет ванну', (1.80, 2.30), math.pi/2, 'work', 12),
     'toilet': ('Находится в туалетной комнате', (3.90, 2.40), math.pi/2, 'stand', 10),
     'walk': ('Прогуливается по дому', (.0, -1.05), 0, 'stand', 5),
+    'passage': ('Стоит в проходе, разговаривает по телефону', (.6, -1.3), math.pi / 2, 'phone', 20),
 }
+# Walking with something in the hands (illustrative animation, the objects themselves are not modelled).
+CARRY = {'table': 'Несёт тарелки к столу', 'dishes': 'Несёт посуду к раковине', 'cook': 'Несёт продукты к плите'}
+WALK_SPEED = .52          # m/s at speed 1.0
 DAILY = ('bed', 'wardrobe', 'bath', 'fridge', 'cook', 'table', 'water', 'sofa', 'read', 'tv', 'window', 'walk', 'toilet', 'dishes', 'bedroom')
 START = (-2.0, -1.9)
 SOFA_SEAT = (-3.35, -2.43)
@@ -46,6 +51,11 @@ class Resident:
         self.timer = 0.0; self.sit = 0.0; self.cycle = 0.0; self.pending = None
         self.waiting = 0.0; self.avoid_robot = False
         self.status = 'Человек не добавлен'
+        self.speed = 1.0                      # walking speed factor (0.4 ... 1.6)
+        self.sequence = list(DAILY); self.day_scale = 1.0; self.day_paused = False
+        self.surprises = False; self.rng = random.Random(7); self.next_surprise = None; self.stop_until = 0.0
+        self.wait_robot = 0.0                 # how long the robot has been blocking the way
+        self.note = None                      # one-off event for the journal (read and cleared by the controller)
         self.translation = self.node.getField('translation') if self.node else None
         self.rotation = self.node.getField('rotation') if self.node else None
 
@@ -64,12 +74,30 @@ class Resident:
         if self.translation: self.translation.setSFVec3f([self.x, self.y, -5])
         return 'Человек убран из симуляции'
 
-    def daily(self):
+    def daily(self, sequence=None, scale=None):
+        """Run a day: the default sequence or an own one (activity keys); scale multiplies the activity durations."""
         if not self.node: return 'Модель человека отсутствует в мире'
+        if sequence is not None:
+            bad = [k for k in sequence if k not in ACTIVITIES]
+            if bad or not sequence: return 'Неизвестные занятия: ' + ', '.join(bad) if bad else 'Пустой распорядок дня'
+            self.sequence = list(sequence)
+        if scale is not None: self.day_scale = max(.1, min(5., scale))
         if not self.enabled:
             self.enabled = True; self.x, self.y = START; self.sit = 0.0
-        self.auto = True; self.index = 0
-        return self.choose(DAILY[0], keep_auto=True)
+        self.auto = True; self.index = 0; self.day_paused = False
+        return self.choose(self.sequence[0], keep_auto=True)
+
+    def set_speed(self, factor):
+        self.speed = max(.4, min(1.6, factor))
+        return 'Скорость человека: %.0f %%' % (self.speed * 100)
+
+    def pause_day(self, paused):
+        self.day_paused = paused
+        return 'Распорядок дня на паузе: человек продолжает текущее занятие' if paused else 'Распорядок дня продолжается'
+
+    def set_surprises(self, on):
+        self.surprises = on; self.next_surprise = None
+        return 'Неожиданные остановки и смена планов: ' + ('включены' if on else 'выключены')
 
     def choose(self, key, keep_auto=False):
         if key not in ACTIVITIES: return 'Неизвестное занятие человека'
@@ -87,7 +115,7 @@ class Resident:
         target = ACTIVITIES[key][1]
         self.route = self.planner.plan((self.x, self.y), target)
         self.phase = 'walk' if self.route else 'blocked'
-        self.waiting = 0.0; self.avoid_robot = False
+        self.waiting = 0.0; self.avoid_robot = False; self.wait_robot = 0.0
         self.status = 'Идёт: ' + ACTIVITIES[key][0] if self.route else 'Нет свободного пути: ' + ACTIVITIES[key][0]
 
     def _joint(self, key, angle):
@@ -103,7 +131,10 @@ class Resident:
                 self.x += (-3.35 - self.x) * factor; self.y += (-1.95 - self.y) * factor
             self.status = 'Встаёт с дивана'
             if self.sit == 0: self._plan(self.pending or self.activity); self.pending = None
+        elif self.phase == 'walk' and self.route and now < self.stop_until:
+            self.status = 'Остановился посреди пути'
         elif self.phase == 'walk' and self.route:
+            if self.surprises and self._surprise(now): return self._pose(now, False)
             tx, ty = self.route[0]; dx, dy = tx - self.x, ty - self.y; dist = math.hypot(dx, dy)
             if dist < .055:
                 self.route.pop(0)
@@ -114,6 +145,10 @@ class Resident:
                 separation = math.hypot(self.x - nova_xy[0], self.y - nova_xy[1])
                 if self.avoid_robot:
                     self.status = 'Обходит робота'
+                    self.wait_robot += dt
+                    if self.wait_robot > 10:
+                        if self.status != 'Ждёт, пока робот освободит проход': self.note = 'Ждёт, пока робот освободит проход'
+                        self.status = 'Ждёт, пока робот освободит проход'
                     if separation >= .70:
                         route = self.planner.plan((self.x, self.y), ACTIVITIES[self.activity][1], [(nova_xy[0], nova_xy[1], .40)])
                         if route: self.route = route; self.avoid_robot = False
@@ -124,13 +159,14 @@ class Resident:
                             if self.planner.free((nx, ny)) and math.hypot(nx - nova_xy[0], ny - nova_xy[1]) > separation:
                                 self.x, self.y = nx, ny; self.yaw = angle; self.cycle += dt * 7; moving = True; break
                 elif abs(diff) < .7:
-                    step = min(dist, .52 * dt)
+                    step = min(dist, WALK_SPEED * self.speed * dt)
                     nx = self.x + math.cos(self.yaw) * step; ny = self.y + math.sin(self.yaw) * step
                     if math.hypot(nx - nova_xy[0], ny - nova_xy[1]) < .54:
-                        self.avoid_robot = True; self.status = 'Обходит робота'
+                        self.avoid_robot = True; self.status = 'Обходит робота'; self.note = 'Уступает дорогу роботу'
                     else:
                         self.x, self.y = nx, ny; self.waiting = 0.0
-                        self.cycle += dt * 7; moving = True; self.status = 'Идёт: ' + ACTIVITIES[self.activity][0]
+                        self.cycle += dt * 7 * self.speed; moving = True
+                        self.status = CARRY.get(self.activity, 'Идёт: ' + ACTIVITIES[self.activity][0])
         elif self.phase in ('arrive', 'activity'):
             label, _, angle, animation, duration = ACTIVITIES[self.activity]
             self.yaw = wrap(self.yaw + max(-2.0 * dt, min(2.0 * dt, wrap(angle - self.yaw))))
@@ -141,14 +177,39 @@ class Resident:
                 self.status = 'Садится на диван'
             else:
                 self.phase = 'activity'; self.timer += dt; self.status = label
-                if self.auto and self.timer >= duration:
-                    self.index = (self.index + 1) % len(DAILY); self.choose(DAILY[self.index], keep_auto=True)
+                if self.auto and not self.day_paused and self.timer >= duration * self.day_scale:
+                    self.index = (self.index + 1) % len(self.sequence); self.choose(self.sequence[self.index], keep_auto=True)
+        self._pose(now, moving)
+
+    def _surprise(self, now):
+        """Every few seconds of walking: sometimes stop for a moment, sometimes change the plan (seeded, repeatable)."""
+        if self.next_surprise is None: self.next_surprise = now + self.rng.uniform(4., 9.)
+        if now < self.next_surprise: return False
+        self.next_surprise = now + self.rng.uniform(5., 10.); roll = self.rng.random()
+        if roll < .3:
+            self.stop_until = now + self.rng.uniform(1.5, 3.); self.status = self.note = 'Остановился посреди пути'; return True
+        if roll < .45:
+            key = self.rng.choice([k for k in ACTIVITIES if k != self.activity])
+            self.activity = key; self._plan(key); self.status = self.note = 'Передумал: ' + ACTIVITIES[key][0]; return True
+        return False
+
+    def _pose(self, now, moving):
         stride = math.sin(self.cycle) * .5 if moving else 0.0
         self._joint('LEG_L', -1.18 * self.sit + stride * (1-self.sit))
         self._joint('LEG_R', -1.18 * self.sit - stride * (1-self.sit))
         self._joint('SHIN_L', 1.18 * self.sit); self._joint('SHIN_R', 1.18 * self.sit)
-        gesture = .45 + .25 * math.sin(now * 2.5) if self.phase == 'activity' and ACTIVITIES[self.activity][3] in ('work', 'drink', 'sit_read') else 0.0
-        self._joint('ARM_L', -stride * .75 - gesture); self._joint('ARM_R', stride * .75 - gesture * .8)
+        anim = ACTIVITIES[self.activity][3] if self.activity else 'stand'
+        left = right = 0.0; lean = 0.0
+        if self.phase == 'activity':
+            if anim == 'work': left = .45 + .25 * math.sin(now * 2.5); right = .36 + .25 * math.sin(now * 2.5 + 1.6); lean = .08
+            elif anim == 'drink': right = 1.2 + .5 * max(0., math.sin(now * .8)); left = .1     # raises the glass now and then
+            elif anim == 'sit_read': left = right = .7 + .05 * math.sin(now * .6)
+            elif anim == 'phone': right = 1.9; left = .05 * math.sin(now)                         # hand at the ear
+            elif anim in ('stand', 'sit'): left = right = .06 * math.sin(now * .7)                # slight sway
+        elif moving and self.activity in CARRY and self.phase == 'walk' and not self.avoid_robot:
+            left = right = .9; stride *= .6                                                    # carrying in front
+        self._joint('ARM_L', -stride * .75 - left); self._joint('ARM_R', stride * .75 - right)
+        self._joint('TORSO', lean * (1 - self.sit))
         self.translation.setSFVec3f([self.x, self.y, -.28 * self.sit])
         self.rotation.setSFRotation([0, 0, 1, self.yaw])
 

@@ -80,6 +80,19 @@ cases = [
     ('chair in path', {'NOVA_TEST_SCENARIO': 'chair_in_path', 'NOVA_TEST_GOTO': 'kitchen', 'NOVA_TEST_TIME': '70'}, ['Приехала: кухня']),
     ('person in passage', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HUMAN_POS': '-0.4,-0.95', 'NOVA_TEST_GOTO': 'kitchen', 'NOVA_TEST_TIME': '70'},
      ['Жду: впереди человек', 'Человек стоит в проходе', 'Приехала: кухня']),
+    # Stage 5-6: the person's behaviour and NOVA's reaction (the person's position comes from the simulator: training mode).
+    ('human speed and own day', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"human:speed:1.4"],[0.3,"human:day:fridge,table@0.3"]]', 'NOVA_TEST_TIME': '45'},
+     ['Скорость человека: 140 %', 'Человек: Берёт продукты из холодильника', 'Человек: Накрывает стол']),
+    ('human surprises', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_ACTIONS': '[[0.2,"human:surprises:on"],[0.3,"human:daily"]]', 'NOVA_TEST_TIME': '70'},
+     ['Неожиданные остановки и смена планов: включены']),
+    ('person slowdown', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HUMAN_POS': '-0.4,-0.55', 'NOVA_TEST_GOTO': 'kitchen', 'NOVA_TEST_TIME': '60'},
+     ['Рядом человек: снижаю скорость', 'Приехала: кухня']),
+    ('person head-on', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HUMAN_POS': '2.6,-1.3', 'NOVA_TEST_ACTIONS': '[[1,"human:sofa"]]', 'NOVA_TEST_GOTO': 'kitchen', 'NOVA_TEST_TIME': '70'},
+     ['Приехала: кухня']),
+    ('person blocked by robot', {'NOVA_TEST_SCENARIO': 'battery', 'NOVA_TEST_HUMAN_POS': '0.6,-1.3', 'NOVA_TEST_ACTIONS': '[[1,"human:sofa"]]', 'NOVA_TEST_TIME': '60'},
+     ['Человек: Отдыхает на диване']),
+    ('person at station', {'NOVA_TEST_SCENARIO': 'room', 'NOVA_TEST_HUMAN_POS': '-1.5,-3.0', 'NOVA_TEST_ACTIONS': '[[0.5,"go_dock"],[16,"human:sofa"]]', 'NOVA_TEST_TIME': '60'},
+     ['Жду: впереди человек', 'Робот на станции: идёт зарядка']),
     ('simulated gas scenario', {'NOVA_TEST_SCENARIO': 'gas', 'NOVA_TEST_TIME': '40', 'NOVA_TEST_HIDE_CAMERA': '0'}, ['Фото места утечки сохранено', 'Учебный сигнал газа ниже порога']),
 ]
 
@@ -194,7 +207,12 @@ with tempfile.TemporaryDirectory(prefix='nova_tests_') as temp:
             missing.append('the known obstacle should be avoided by planning, not by bumping into it')
         if label in ('bypass unknown box', 'temporary obstacle', 'chair in path', 'person in passage') and 'Не могу доехать' in output:
             missing.append('gave up although a way around exists')
-        if label == 'person in passage' and result and (result['human_min_distance'] is None or result['human_min_distance'] < .32):
+        if label == 'human surprises' and 'Человек: Остановился посреди пути' not in output and 'Человек: Передумал' not in output:
+            missing.append('no unexpected stop or change of plan in 70 s')
+        if label in ('person slowdown', 'person head-on', 'person at station') and 'Не могу доехать' in output:
+            missing.append('gave up because of the person')
+        if label in ('person in passage', 'person slowdown', 'person head-on', 'person blocked by robot', 'person at station') and result \
+                and (result['human_min_distance'] is None or result['human_min_distance'] < .32):
             missing.append('came too close to the person: %s' % (result and result['human_min_distance']))
         if label == 'stuck recovery' and result and math.hypot(result['position'][0] + 1.5, result['position'][1] + 1.3) < 1:
             missing.append('robot did not leave after synthetic blockage was released')
